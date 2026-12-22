@@ -1,0 +1,56 @@
+# TimeChime iOS 单元测试 · GitHub Actions（云端 macOS + 真 iOS 模拟器）
+#
+# 用途：本工程可在没有 Mac 的情况下，用 GitHub 免费提供的 macOS 云机器人在
+# **真 iOS 模拟器**上编译并运行全部单元测试（与本地 Xcode 的 Cmd+U 等价）。
+#
+# 使用方法：
+# 1. 把本目录（TimeChime-iOS/）的全部内容推到一个 GitHub 仓库的根目录
+#    （即本文件位于 <仓库根>/.github/workflows/ios-tests.yml）；
+# 2. push 后自动触发，或在 GitHub 页面 Actions → Run workflow 手动触发；
+# 3. 公开仓库免费额度充足；macOS 计费倍率为 10x，公开仓库不计费。
+#
+# 说明：runner 镜像随时间更新，脚本会自动挑选一台可用的 iPhone 模拟器，
+# 不固定 OS 版本，避免镜像升级后 destination 失效。
+
+name: iOS Tests (Simulator)
+
+on:
+  push:
+    paths: ["**/*.swift", "**/project.pbxproj", ".github/workflows/ios-tests.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -20
+
+      - name: Pick an available iPhone simulator
+        id: sim
+        run: |
+          DEV=$(xcrun simctl list devices available \
+               | grep -Eo 'iPhone [0-9A-Za-z ]+ \(' | head -1 | sed 's/ (.*//;s/ *$//')
+          echo "device=$DEV" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $DEV"
+
+      - name: Build & run unit tests on iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project TimeChime.xcodeproj \
+            -scheme TimeChime \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.device }}" \
+            2>&1 | tee build.log | tail -40
+
+      - name: Summarize results
+        if: always()
+        run: |
+          echo "## Test result" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "Test Suite|Executed .* tests|TEST (SUCCEEDED|FAILED)" build.log | tail -20 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -q "TEST SUCCEEDED" build.log || { echo "❌ 测试失败"; exit 1; }
