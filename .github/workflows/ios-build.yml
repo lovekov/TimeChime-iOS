@@ -1,0 +1,83 @@
+# TimeChime iOS 安装包构建 · GitHub Actions（云端 macOS 出包，无需本地 Mac）
+#
+# 用途：在没有 Mac 的电脑上，用 GitHub 免费提供的 macOS 云机器人把本工程
+# 编译成 iOS 安装包（IPA）。产出的 IPA **未签名**（云机器人没有你的开发者
+# 证书），需要用 Sideloadly / AltStore / 爱思助手等工具用你自己的 Apple ID
+# 侧载签名后安装到 iPhone（免费 Apple ID：7 天有效期、最多 3 个应用侧载）。
+#
+# 使用方法：
+# 1. 把本目录（TimeChime-iOS/）的全部内容推到一个 GitHub **公开**仓库根目录
+#    （本文件位于 <仓库根>/.github/workflows/ios-build.yml）；
+# 2. push 后自动触发（也可在 Actions → Run workflow 手动触发）；
+# 3. 构建完成后在该次运行的页面底部「Artifacts」下载 TimeChime-unsigned-ipa；
+# 4. 解压得到 TimeChime-unsigned.ipa，按本仓库 Docs/README-iOS.md 的侧载指引安装。
+#
+# 公开仓库完全免费（macOS runner 计费倍率 10x，但公开仓库不计费）。
+
+name: iOS Build (unsigned IPA)
+
+on:
+  push:
+    paths: ["**/*.swift", "**/project.pbxproj", "**/*.xcassets/**", ".github/workflows/ios-build.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+
+      - name: Archive (unsigned, Release)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project TimeChime.xcodeproj \
+            -scheme TimeChime \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/TimeChime.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            2>&1 | tee archive.log | tail -40
+
+      - name: Verify archive
+        run: |
+          test -d build/TimeChime.xcarchive/Products/Applications/TimeChime.app
+          APP=build/TimeChime.xcarchive/Products/Applications/TimeChime.app
+          echo "App bundle contents:"
+          ls -la "$APP"
+          # 最低要求自检：主二进制与图标必须存在
+          test -x "$APP/TimeChime"
+          test -f "$APP/Assets.car"
+          plutil -extract CFBundleIdentifier raw "$APP/Info.plist"
+          plutil -extract CFBundleShortVersionString raw "$APP/Info.plist"
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/TimeChime.xcarchive/Products/Applications/TimeChime.app Payload/
+          zip -qry TimeChime-unsigned.ipa Payload
+          rm -rf Payload
+          ls -la TimeChime-unsigned.ipa
+          shasum -a 256 TimeChime-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TimeChime-unsigned-ipa
+          path: TimeChime-unsigned.ipa
+          retention-days: 30
+
+      - name: Summarize
+        if: always()
+        run: |
+          echo "## Build result" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "ARCHIVE SUCCEEDED|BUILD SUCCEEDED|error:" archive.log | tail -10 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log || { echo "❌ 归档失败"; exit 1; }

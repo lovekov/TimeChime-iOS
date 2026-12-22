@@ -98,12 +98,28 @@ TimeChime-iOS/
 - [ ] 重启设备 → 通知照常触发（系统接管，无需打开 App）
 - [ ] 删除条目/关闭总开关 → 通知与音频文件同步清理
 
-### 没有 Mac？两种远程验证路径
+### 没有 Mac？三种远程路径（测试 / 云端模拟器 / 出安装包）
 
 1. **Linux 容器逻辑校验（已在本工程执行通过）**：任何装有 Docker 的机器上
    `docker run --rm -v "$PWD":/work -w /work swift:6.0-jammy swift test`
    即可编译 Core 层并跑完 163 项单测（UI/音频渲染/通知调度层不参与，属 Apple 平台专属）。
 2. **GitHub Actions 云端 iOS 模拟器（推荐，真模拟器）**：把本目录内容推到 GitHub 仓库根目录（`.github/workflows/ios-tests.yml` 会随之就位），push 即自动在 GitHub 免费提供的 macOS 云机器人上**启动 iPhone 模拟器**执行 `xcodebuild test`——与本地 Mac 的 `Cmd+U` 等价，公开仓库免费。工作流会自动挑选可用机型、输出测试摘要，失败即红叉。
+3. **GitHub Actions 云端出安装包（无需 Mac 生成 IPA）**：推到 GitHub 公开仓库后，`.github/workflows/ios-build.yml` 会在 macOS 云机器人上执行 `xcodebuild archive`（Release 配置）并打包出 **未签名 IPA**，在该次运行页面底部 Artifacts 下载 `TimeChime-unsigned-ipa`（保留 30 天）。
+
+### 未签名 IPA 侧载安装指引（免费 Apple ID 即可）
+
+云上没有你的开发者证书，产出的是未签名包；用以下任一工具在你自己的电脑（Windows/macOS 均可）上签名安装：
+
+| 工具 | 平台 | 说明 |
+|---|---|---|
+| **Sideloadly**（推荐，最简单） | Windows / macOS | 数据线连接 iPhone → 拖入 IPA → 输入你的 Apple ID → 自动签名安装。免费 Apple ID 有效期 7 天，到期重签即可 |
+| **AltStore / SideStore** | 需常驻电脑或自签 | 7 天自动续签体验更好，首次需电脑配合安装 |
+| **爱思助手** | Windows / macOS | 中文界面，同样支持 IPA 侧载签名 |
+| **Xcode（任何一台 Mac）** | macOS | 把工程拖进去直接 `Cmd+R` 装到真机 |
+
+限制说明（Apple 官方政策，与本项目无关）：免费 Apple ID 侧载的应用 **7 天后失效需重签**、同设备最多 3 个侧载应用；99 美元/年的 Apple Developer 账号可签发 1 年有效期，也可用 TestFlight 分发。
+
+> 注：`ios-build.yml` 归档时已显式 `CODE_SIGNING_ALLOWED=NO`，流程会自检产物（主二进制/Assets.car/Info.plist 版本号）后才打包 IPA；因 iOS 26 系统尚未在云端实测，**首次安装后请按第 13 节真机矩阵逐项验证**。
 
 ## 五、数据与设置项（与 Android 对齐）
 
