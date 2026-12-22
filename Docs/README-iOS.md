@@ -68,7 +68,7 @@ TimeChime-iOS/
 │   │   └── ScheduleCoordinator.swift    # 调度编排：渲染→排通知→清理/漏报审计/去抖
 │   ├── UI/                       # SwiftUI 六件：主页/编辑/批量/设置/滚轮/主题
 │   └── Resources/                # chime_ding.wav + Assets.xcassets
-├── TimeChimeTests/               # 163 项单元测试（容器实测：调度计划 28/漏报审计 21/通知对账 17/语音缓冲收集 14/PCM 编解码 10+统计 12/语音组装 8/声音生命周期 9/通知授权 9/AlarmKit 10/播报文案 11/时间数学 8/条目计划 6；另有渲染集成 6 项仅 Apple 平台运行，Mac 上共 169）
+├── TimeChimeTests/               # 163 项单元测试（容器实测：调度计划 28/漏报审计 21/通知对账 17/语音缓冲收集 14/PCM 编解码 10+统计 12/语音组装 8/声音生命周期 9/通知授权 9/AlarmKit 10/播报文案 11/时间数学 8/条目计划 6；另有渲染集成 5 项仅 Apple 平台运行，Mac 上共 168）
 ├── Package.swift                 # Linux 逻辑校验包（swift test 用，不参与 Xcode 构建）
 ├── .github/workflows/ios-tests.yml # GitHub Actions：云端 macOS + 真 iOS 模拟器跑测试
 └── Docs/README-iOS.md            # 本文件
@@ -80,7 +80,7 @@ TimeChime-iOS/
 2. **打开**：双击 `TimeChime.xcodeproj`。工程采用文件系统同步格式（Xcode 16+），源码目录自动入组，无需手动添加文件。
 3. **签名**：选中 TimeChime target → Signing & Capabilities → 勾选 Automatically manage signing，选择你的 Apple ID 团队。真机调试用免费个人证书即可（7 天有效期，重装续期）；Bundle ID `com.timechime.app` 如被占用改成自己的即可。
 4. **运行**：选真机或模拟器，`Cmd+R`。首次启动请**允许通知**（弹窗会自动请求）。
-5. **单测**：`Cmd+U` 运行全部单元测试（容器实测 163 项 + Apple 平台专属渲染集成 6 项 = 169 项，无需设备权限）。
+5. **单测**：`Cmd+U` 运行全部单元测试（容器实测 163 项 + Apple 平台专属渲染集成 5 项 = 168 项，无需设备权限）。
 6. **通知技巧**：模拟器上验证整点报时可把系统时间快进到目标分钟前 1～2 分钟，或用「设置 → 通用 → 日期与时间」手动调整。
 
 ### 首次构建验证清单
@@ -88,7 +88,7 @@ TimeChime-iOS/
 按顺序确认（每项对应 Android 版已验证的行为）：
 
 - [ ] 编译零错误（如有零星编译错误多为 API 细节，按提示修正即可）
-- [ ] `Cmd+U` 169 项单测全绿（163 容器项 + 6 渲染集成项）
+- [ ] `Cmd+U` 168 项单测全绿（163 容器项 + 5 渲染集成项）
 - [ ] 首启请求通知权限 → 主页权限卡变绿
 - [ ] 添加一条 2 分钟后的报时 → 锁屏等待 → 通知弹出且**播放合成语音**（非默认三全音）
 - [ ] 「测试报时」按钮：预约 ≥2 分钟后的一次性报时，可取消

@@ -162,7 +162,7 @@ final class SpeechRenderer {
                 DiagLog.log("TTS 合成失败：\(seg.text.prefix(12))…（\(reason)）")
                 return .failure(.synthesisFailed(reason))
             case .timedOut:
-                DiagLog.log("TTS 合成超时（\(Int(SpeechRenderSession.defaultTimeoutSeconds))s）：\(seg.text.prefix(12))…")
+                DiagLog.log("TTS 合成超时（单次 \(Int(SpeechRenderSession.defaultTimeoutSeconds))s，冷启动重试 1 次后仍超时）：\(seg.text.prefix(12))…")
                 return .failure(.timedOut)
             case .cancelled:
                 DiagLog.log("TTS 合成已取消：\(seg.text.prefix(12))…")
@@ -285,8 +285,21 @@ final class SpeechRenderer {
     /// 单段文本 → PCM（AVSpeechSynthesizer.write 离线渲染，多 Buffer 收集）。
     /// 每次合成使用独立的 AVSpeechSynthesizer 会话：超时/取消调用的 stopSpeaking 只影响本次会话，
     /// 不会误停后续合成。
+    ///
+    /// 冷启动容错：新装设备或刚启动的模拟器首次调用系统语音服务时，中文语音资源加载可能超过单次超时
+    ///（真机冷启动或 CI 模拟器上可超过 12s，而预热后的合成通常 < 1s）。首次超时后用全新会话自动重试一次，
+    /// 取消/失败不重试；重试仍超时则如实返回 `.timedOut`，由上层提示用户。
     @MainActor
     private func synthesize(text: String, rateMultiplier: Double) async -> SpeechRenderResult {
+        let first = await synthesizeOnce(text: text, rateMultiplier: rateMultiplier)
+        guard case .timedOut = first, !Task.isCancelled else { return first }
+        DiagLog.log("TTS 首次合成超时（单次 \(Int(SpeechRenderSession.defaultTimeoutSeconds))s），冷启动自动重试一次：\(text.prefix(12))…")
+        return await synthesizeOnce(text: text, rateMultiplier: rateMultiplier)
+    }
+
+    /// 单次合成会话（不做重试）：每次使用独立的 AVSpeechSynthesizer 与会话封装。
+    @MainActor
+    private func synthesizeOnce(text: String, rateMultiplier: Double) async -> SpeechRenderResult {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
         // AVSpeech 语速：0.5 = 正常语速；线性映射倍率（0.85x → 0.425）。
