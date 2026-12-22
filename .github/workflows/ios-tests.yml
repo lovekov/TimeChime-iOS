@@ -46,7 +46,24 @@ jobs:
             -project TimeChime.xcodeproj \
             -scheme TimeChime \
             -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.device }}" \
+            -parallel-testing-enabled NO \
             2>&1 | tee build.log | tail -40
+
+      - name: Show failed tests
+        if: always()
+        run: |
+          echo "### Failed tests" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "error:|Test Case .* failed|Test suite .* failed" build.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo "--- failed tests in console ---"
+          grep -E "error:|Test Case .* failed|Test suite .* failed" build.log | head -60 || true
+
+      - name: Upload full test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-build-log
+          path: build.log
+          retention-days: 14
 
       - name: Summarize results
         if: always()
