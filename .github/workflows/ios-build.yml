@@ -49,6 +49,7 @@ jobs:
 
       - name: Verify archive
         run: |
+          set -o pipefail
           test -d build/TimeChime.xcarchive/Products/Applications/TimeChime.app
           APP=build/TimeChime.xcarchive/Products/Applications/TimeChime.app
           echo "App bundle contents:"
@@ -56,8 +57,26 @@ jobs:
           # 最低要求自检：主二进制与图标必须存在
           test -x "$APP/TimeChime"
           test -f "$APP/Assets.car"
-          plutil -extract CFBundleIdentifier raw "$APP/Info.plist"
-          plutil -extract CFBundleShortVersionString raw "$APP/Info.plist"
+          test -f "$APP/chime_ding.wav"
+          BIN="$APP/TimeChime"
+          ARCH=$(lipo -archs "$BIN")
+          echo "Binary archs: $ARCH"
+          echo "$ARCH" | grep -qw arm64 || { echo "❌ 缺少 arm64 设备架构"; exit 1; }
+          MINOS=$(vtool -show-build "$BIN" 2>/dev/null | awk '/minos/{print $2; exit}')
+          echo "Minimum OS: $MINOS"
+          [ "$MINOS" = "18.0" ] || { echo "❌ 最低系统应为 18.0，实际 $MINOS"; exit 1; }
+          BID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          NAME=$(plutil -extract CFBundleDisplayName raw "$APP/Info.plist")
+          VER=$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")
+          BUILD=$(plutil -extract CFBundleVersion raw "$APP/Info.plist")
+          [ "$BID" = "com.timechime.app" ] || { echo "❌ Bundle ID 异常：$BID"; exit 1; }
+          [ "$VER" = "1.0.0" ] && [ "$BUILD" = "1" ] || { echo "❌ 版本异常：$VER($BUILD)"; exit 1; }
+          echo "Bundle: $BID / $NAME / $VER($BUILD) / minOS $MINOS / archs $ARCH"
+          {
+            echo "## Verify archive"
+            echo "- Bundle: \`$BID\` / $NAME / $VER($BUILD) / minOS $MINOS / archs \`$ARCH\`"
+            echo "- 包含 Assets.car + chime_ding.wav ✅"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package unsigned IPA
         run: |

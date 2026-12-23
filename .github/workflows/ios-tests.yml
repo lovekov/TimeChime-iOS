@@ -71,3 +71,109 @@ jobs:
           echo "## Test result" >> "$GITHUB_STEP_SUMMARY"
           grep -E "Test Suite|Executed .* tests|TEST (SUCCEEDED|FAILED)" build.log | tail -20 >> "$GITHUB_STEP_SUMMARY" || true
           grep -q "TEST SUCCEEDED" build.log || { echo "❌ 测试失败"; exit 1; }
+
+  smoke:
+    name: App launch smoke (Simulator)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | grep -E "^--|iPhone" | head -30
+
+      - name: Pick & boot an iPhone simulator
+        id: sim
+        run: |
+          # 列表按运行时版本升序排列，取最后一台可用 iPhone（最新运行时）；避免写死机型/系统版本
+          LINE=$(xcrun simctl list devices available | grep -E '^ +iPhone .*\([0-9A-F-]{36}\)' | tail -1)
+          echo "picked: $LINE"
+          UDID=$(echo "$LINE" | grep -Eo '[0-9A-F-]{36}')
+          NAME=$(echo "$LINE" | sed -E 's/^ +//; s/ \(.*//')
+          test -n "$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $NAME ($UDID)"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build app for simulator (Debug)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project TimeChime.xcodeproj \
+            -scheme TimeChime \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee smoke-build.log | tail -30
+
+      - name: Install, launch & verify app stays alive
+        run: |
+          set -o pipefail
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP=$(find build/dd/Build/Products -maxdepth 2 -name 'TimeChime.app' -type d | head -1)
+          test -n "$APP"
+          echo "App bundle: $APP"
+          ls -la "$APP"
+          xcrun simctl install "$UDID" "$APP"
+          # --console-pty 会附着到 App 进程直到其退出：若 12 秒后仍在运行即未崩溃/未闪退
+          xcrun simctl launch --console-pty "$UDID" com.timechime.app > launch.log 2>&1 &
+          LAUNCH_PID=$!
+          sleep 12
+          xcrun simctl io "$UDID" screenshot home.png
+          if kill -0 "$LAUNCH_PID" 2>/dev/null; then
+            echo "✅ App still running after 12s (simctl pid $LAUNCH_PID)"
+          else
+            echo "❌ App exited within 12s"
+            cat launch.log
+            exit 1
+          fi
+          # 应用启动后诊断日志（UserDefaults key diag_log_v1）应包含「通知授权刷新」：
+          # 证明调度编排器启动链路（授权评估 → 漏报审计）真实执行过，而非仅进程存活。
+          sleep 3
+          DATA=$(xcrun simctl get_app_container "$UDID" com.timechime.app data)
+          test -n "$DATA"
+          PLIST="$DATA/Library/Preferences/com.timechime.app.plist"
+          if /usr/libexec/PlistBuddy -c 'Print :diag_log_v1' "$PLIST" 2>/dev/null | grep -q "通知授权刷新"; then
+            echo "✅ App 启动链路已执行（诊断日志包含授权刷新记录）"
+          else
+            echo "⚠️ 诊断日志未见「通知授权刷新」（可能仍在异步执行，不判失败）"
+          fi
+          # 检查主机/模拟器崩溃报告目录
+          CRASH=$(ls -1 ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i 'TimeChime' || true)
+          if [ -n "$CRASH" ]; then
+            echo "❌ Crash report found:"; echo "$CRASH"; exit 1
+          fi
+          echo "✅ No crash report"
+          ls -la home.png launch.log
+          kill "$LAUNCH_PID" 2>/dev/null || true
+          xcrun simctl terminate "$UDID" com.timechime.app >/dev/null 2>&1 || true
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-smoke
+          path: |
+            home.png
+            launch.log
+            smoke-build.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Summarize smoke
+        if: always()
+        run: |
+          echo "## Simulator launch smoke" >> "$GITHUB_STEP_SUMMARY"
+          echo "- device: ${{ steps.sim.outputs.name }} (${{ steps.sim.outputs.udid }})" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "BUILD SUCCEEDED|error:" smoke-build.log | tail -5 >> "$GITHUB_STEP_SUMMARY" || true
+          if grep -q "BUILD SUCCEEDED" smoke-build.log; then
+            echo "- 模拟器构建：✅ BUILD SUCCEEDED" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 模拟器构建：❌ 失败" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
