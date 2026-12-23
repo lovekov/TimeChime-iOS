@@ -3,10 +3,10 @@
 对应 Android 正式版 **v5.1.0（vc143）** 的 iOS 移植工程。SwiftUI 编写，纯本地应用，无网络权限、无第三方依赖。
 
 > **验证状态（2026-12-23 更新，云端 macOS 真模拟器已全绿）**：
-> ① **纯逻辑层已真实编译并通过全部单测**——在 Linux 官方 Swift 6.0.3 容器中 `swift test` 执行 **206 项用例 0 失败**（Core 层 18 个文件 + 16 个测试文件完整参与编译；用例数随实施手册逐阶段增长：初验 33 → P0 后 94 → P1 后 141 → 四阶段终版 163 → 复审一轮 166 → 复审二轮 183 → **复审三轮 206**）。首验阶段抓出并修复 4 个问题：`Int/Double` 除法编译错误（ChimeSettings.formatSpeechRate）、**WAV 解码负采样必崩的 `Int16(65535)` trap**（PcmKit.decodeSample，`Int16(bitPattern:)` 修复）、**提前响铃「秒」减到「分钟」上的 60 倍误差**（NotificationScheduler，改为秒域换算）、以及 2 处测试时间锚点错误（`1_797_876_000_000` 实为 02:00 CST 而非注释所写 10:00）。
-> ② **UI / 通知 / 音频渲染三层已在 Apple 平台真实编译并通过测试**——GitHub Actions 云端 macOS 15（arm64）+ iPhone 16 Pro 模拟器执行 `xcodebuild test`：**211 项（206 容器项 + 5 渲染集成项）0 失败**；`xcodebuild archive` 亦成功产出未签名 IPA（见 ④）。
+> ① **纯逻辑层已真实编译并通过全部单测**——在 Linux 官方 Swift 6.0.3 容器中 `swift test` 执行 **212 项用例 0 失败**（Core 层 18 个文件 + 16 个测试文件完整参与编译；用例数随实施手册逐阶段增长：初验 33 → P0 后 94 → P1 后 141 → 四阶段终版 163 → 复审一轮 166 → 复审二轮 183 → 复审三轮 206 → **收尾轮 212**）。首验阶段抓出并修复 4 个问题：`Int/Double` 除法编译错误（ChimeSettings.formatSpeechRate）、**WAV 解码负采样必崩的 `Int16(65535)` trap**（PcmKit.decodeSample，`Int16(bitPattern:)` 修复）、**提前响铃「秒」减到「分钟」上的 60 倍误差**（NotificationScheduler，改为秒域换算）、以及 2 处测试时间锚点错误（`1_797_876_000_000` 实为 02:00 CST 而非注释所写 10:00）。
+> ② **UI / 通知 / 音频渲染三层已在 Apple 平台真实编译并通过测试**——GitHub Actions 云端**双工具链**（`macos-15` Xcode 16.4 + `xcode-27` Xcode 27.1，均为 arm64）各自执行 `xcodebuild test`：**各 217 项（212 容器项 + 5 渲染集成项）0 失败**；两套工具链的 `xcodebuild archive` 亦均成功产出未签名 IPA（见 ④）。
 > ③ **AlarmKit 为技术验证骨架**：代码已就位（可用性守卫/失败分类/双通道解析），但手册 §10.2 十二项清单**全部待真机验证**——验证完成前用户选择「闹钟级报时」仍自动按普通通知执行并如实提示，绝不伪造成功。
-> ④ **云端验证记录（最新：commit `8b7fd9e` 复审三轮，2026-12-23）**：`iOS Tests (Simulator)` run `51241899348`（attempt 2）—— **211 项（206 容器项 + 5 渲染集成项）0 失败**（10.338s），`test` job ✅ 且 `App launch smoke` job ✅（模拟器构建 → 安装 → 启动 12 秒存活 pid 5807 → 诊断日志含「授权刷新」→ 无崩溃报告），测试日志 0 条编译警告；`iOS Build (unsigned IPA)` run `51247622557` ✅（`ARCHIVE SUCCEEDED`，仅 1 条既有界面方向提示），产出 `TimeChime-unsigned.ipa`（516,863 字节，SHA-256 `d2d7544c97fc67e4df84de8f31d1aba2ee3ec4fa9421371cbca147f06e64024a`）。该次推送首轮 run 的 test/build job 曾被 GitHub 侧排队取消（基础设施异常，非代码失败），经重跑/手动触发补测通过。历史：commit `c3206c9`（原 `9babe3e` 重写作者）复审一轮 `51221485688`/`51221485728` 171 项 0 失败（IPA 501,516 B、SHA-256 `3ce30c75…`）；commit `a614e95`（原 `46b92ad`）复审二轮 `51233080301`/`51233080300` 188 项 0 失败（IPA 503,930 B）；commit `91bc5c1` 首轮云测 168 项全绿并暴露修复冷启动 TTS 首次合成超时（首次超时后自动以全新会话重试一次，取消/失败不重试，最坏 24s）。**以上均为 macOS 模拟器 / Linux 容器结果，不是 iPhone 真机验证**。
+> ④ **云端验证记录（最新：commit `3f1e009` 收尾轮，2026-12-23）**：`iOS Tests (Simulator)` run `51288830933` **5 个 job 全绿（attempt 6）**——`Swift Package tests (Linux container)`（Swift 6.0.3 容器 `swift test` **212 项 0 失败**）、`iOS Tests (Simulator · Xcode 16.4)`（`macos-15`/Xcode 16.4 16F6/iOS 18.5 SDK，iPhone 16 Pro 模拟器，**217 项 0 失败** 95.7s）、`iOS Tests (Simulator · Xcode 27)`（`xcode-27` 官方镜像/macOS 27.0.1 arm64/Xcode 27.1 27A9275/iOS 27.1 SDK，iPhone 18 Pro 模拟器，**217 项 0 失败** 181.9s）、`App launch smoke (Xcode 16.4)`（iPhone SE：构建 ✅ → 启动 12s 存活 pid 6317 → 无崩溃报告；诊断日志检查为 ⚠️ 异步窗口未命中，非判定项）、`App launch smoke (Xcode 27)`（iPhone Duo（iOS 27.2 运行时）：构建 ✅ → 启动 12s 存活 pid 8289 → 诊断日志含「授权刷新」→ 无崩溃报告，截图 869,294 B 成功）；两套测试日志均 0 条编译警告。`iOS Build (unsigned IPA)` run `51277514010` 双 job ✅（均 `ARCHIVE SUCCEEDED`，各仅 1 条既有界面方向提示）：`Archive (Xcode 16.4)` → `TimeChime-unsigned.ipa`（516,611 字节，SHA-256 `7e19eed3135892e5f260bb9e8979f2d429583b809cf9191a008a5ed16be07efa`）、`Archive (Xcode 27)` → `TimeChime-unsigned-xcode27.ipa`（519,886 字节，SHA-256 `5917f545d636e44ca57255b9e571a8f00c3b2abcb2cada8ca6c2e9847baa832b`）。过程如实记录：收尾轮排查中发现——① Xcode 27 模拟器冷启动下 2 项 AVSpeechSynthesizer 集成用例曾超时（run `51280333825` attempt 1，重跑 attempt 2 即 217 全绿，属新模拟器 TTS 环境偶发）；② Linux 容器 job 曾因默认 `sh` 不支持 `pipefail` 失败（commit `7a8ddf1` 改 `shell: bash` 修复）；③ iOS 27.2 新模拟器「iPhone Duo」具备双显示器致 `simctl io screenshot` 报错（commit `3f1e009` 加 `--display` 兜底，截图失败不再阻断冒烟结论）；④ macOS job 多次被 GitHub 侧排队取消（基础设施异常，经 rerun-failed-jobs 重试至全绿，非代码失败）。历史：commit `8b7fd9e` 复审三轮 run `51241899348` 211 项 0 失败 + smoke ✅、build `51247622557` IPA 516,863 B `d2d7544c…`；commit `c3206c9`（原 `9babe3e` 重写作者）复审一轮 171 项（IPA 501,516 B、`3ce30c75…`）；commit `a614e95`（原 `46b92ad`）复审二轮 188 项（IPA 503,930 B）；commit `91bc5c1` 首轮云测 168 项全绿。**以上均为 macOS 模拟器 / Linux 容器结果，不是 iPhone 真机验证**。
 
 ---
 
@@ -95,7 +95,7 @@ TimeChime-iOS/
 2. **打开**：双击 `TimeChime.xcodeproj`。工程采用文件系统同步格式（Xcode 16+），源码目录自动入组，无需手动添加文件。
 3. **签名**：选中 TimeChime target → Signing & Capabilities → 勾选 Automatically manage signing，选择你的 Apple ID 团队。真机调试用免费个人证书即可（7 天有效期，重装续期）；Bundle ID `com.timechime.app` 如被占用改成自己的即可。
 4. **运行**：选真机或模拟器，`Cmd+R`。首次启动请**允许通知**（弹窗会自动请求）。
-5. **单测**：`Cmd+U` 运行全部单元测试（容器实测 206 项 + Apple 平台专属渲染集成 5 项 = 211 项，无需设备权限）。
+5. **单测**：`Cmd+U` 运行全部单元测试（容器实测 212 项 + Apple 平台专属渲染集成 5 项 = 217 项，无需设备权限）。
 6. **通知技巧**：模拟器上验证整点报时可把系统时间快进到目标分钟前 1～2 分钟，或用「设置 → 通用 → 日期与时间」手动调整。
 
 ### 首次构建验证清单
@@ -103,7 +103,7 @@ TimeChime-iOS/
 按顺序确认（每项对应 Android 版已验证的行为）：
 
 - [ ] 编译零错误（如有零星编译错误多为 API 细节，按提示修正即可）
-- [ ] `Cmd+U` 211 项单测全绿（206 容器项 + 5 渲染集成项）
+- [ ] `Cmd+U` 217 项单测全绿（212 容器项 + 5 渲染集成项）
 - [ ] 首启请求通知权限 → 主页权限卡变绿
 - [ ] 添加一条 2 分钟后的报时 → 锁屏等待 → 通知弹出且**播放合成语音**（非默认三全音）
 - [ ] 「测试报时」按钮：预约 ≥2 分钟后的一次性报时，可取消
@@ -117,7 +117,7 @@ TimeChime-iOS/
 
 1. **Linux 容器逻辑校验（已在本工程执行通过）**：任何装有 Docker 的机器上
    `docker run --rm -v "$PWD":/work -w /work swift:6.0-jammy swift test`
-   即可编译 Core 层并跑完 206 项单测（UI/音频渲染/通知调度层不参与，属 Apple 平台专属）。
+   即可编译 Core 层并跑完 212 项单测（UI/音频渲染/通知调度层不参与，属 Apple 平台专属）。
 2. **GitHub Actions 云端 iOS 模拟器（推荐，真模拟器）**：把本目录内容推到 GitHub 仓库根目录（`.github/workflows/ios-tests.yml` 会随之就位），push 即自动在 GitHub 免费提供的 macOS 云机器人上**启动 iPhone 模拟器**执行 `xcodebuild test`——与本地 Mac 的 `Cmd+U` 等价，公开仓库免费。工作流会自动挑选可用机型、输出测试摘要，失败即红叉。
 3. **GitHub Actions 云端出安装包（无需 Mac 生成 IPA）**：推到 GitHub 公开仓库后，`.github/workflows/ios-build.yml` 会在 macOS 云机器人上执行 `xcodebuild archive`（Release 配置）并打包出 **未签名 IPA**，在该次运行页面底部 Artifacts 下载 `TimeChime-unsigned-ipa`（保留 30 天）。
 
