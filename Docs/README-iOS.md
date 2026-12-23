@@ -6,7 +6,7 @@
 > ① **纯逻辑层已真实编译并通过全部单测**——在 Linux 官方 Swift 6.0.3 容器中 `swift test` 执行 **166 项用例 0 失败**（Core 层 16 个文件 + 14 个测试文件完整参与编译；用例数随实施手册逐阶段增长：初验 33 → P0 后 94 → P1 后 141 → 四阶段终版 163 → 源码复审修复后 166）。首验阶段抓出并修复 4 个问题：`Int/Double` 除法编译错误（ChimeSettings.formatSpeechRate）、**WAV 解码负采样必崩的 `Int16(65535)` trap**（PcmKit.decodeSample，`Int16(bitPattern:)` 修复）、**提前响铃「秒」减到「分钟」上的 60 倍误差**（NotificationScheduler，改为秒域换算）、以及 2 处测试时间锚点错误（`1_797_876_000_000` 实为 02:00 CST 而非注释所写 10:00）。
 > ② **UI / 通知 / 音频渲染三层已在 Apple 平台真实编译并通过测试**——GitHub Actions 云端 macOS 15（arm64）+ iPhone 16 Pro 模拟器执行 `xcodebuild test`：**171 项（166 容器项 + 5 渲染集成项）0 失败**；`xcodebuild archive` 亦成功产出未签名 IPA（见 ④）。
 > ③ **AlarmKit 为技术验证骨架**：代码已就位（可用性守卫/失败分类/双通道解析），但手册 §10.2 十二项清单**全部待真机验证**——验证完成前用户选择「闹钟级报时」仍自动按普通通知执行并如实提示，绝不伪造成功。
-> ④ **云端验证记录（commit `91bc5c1`，2026-12-23）**：`iOS Tests (Simulator)` 168 项 0 失败（40.063s）；`iOS Build (unsigned IPA)` 成功产出 `TimeChime-unsigned.ipa`（499,577 字节，SHA-256 `9d4a4c6e9a9b2f19147bc5ca5cae41cfdb7f9ae7d350e94eb595a96abbc69a72`）。首次云测暴露并修复 1 个真实缺陷：冷启动首次 TTS 合成在云端模拟器上超过单次 12s 超时（预热后同链路仅 0.5～7s）→ `SpeechRenderer` 首次超时后自动以全新会话重试一次（取消/失败不重试，最坏 24s），重跑全绿。此后按《源码复审问题修复与验证实施手册》完成第二轮修复（秒级提前提醒/提前叮咚独立静默/静默时段内「下次报时」有效性/调度与 BFU 说明），云端复验记录见仓库最新 commit 的 Actions 运行。
+> ④ **云端验证记录（最新：commit `9babe3e` 复审轮次，2026-12-23）**：`iOS Tests (Simulator)` run `51221485688` —— **171 项（166 容器项 + 5 渲染集成项）0 失败**（32.989s），且新增的 **App launch smoke** job 通过（模拟器构建 → 安装 → 启动 12 秒存活 → 诊断日志含「通知授权刷新」→ 截图 → 无崩溃报告）；`iOS Build (unsigned IPA)` run `51221485728` ✅，归档自检（架构/最低系统/版本/内置叮咚）全过，产出 `TimeChime-unsigned.ipa`（501,516 字节，SHA-256 `3ce30c75d08606ce345d0ca0b7ed92a3c9f80ed68b381d43a0bac1187363acb1`）。历史：commit `91bc5c1` 首轮云测 168 项全绿并暴露修复冷启动 TTS 首次合成超时（首次超时后自动以全新会话重试一次，取消/失败不重试，最坏 24s）。
 
 ---
 
