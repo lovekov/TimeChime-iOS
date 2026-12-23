@@ -386,14 +386,25 @@ final class ScheduleCoordinator: ObservableObject {
 
     // MARK: - 查询
 
-    /// 全列表的最近一次触发（「下次报时」卡片）。
+    /// 全列表的最近一次触发（「下次报时」卡片，复审手册第三阶段）：
+    /// 复用与通知调度一致的有效性规则——排除静默时段内**不会生成通知**的计划；
+    /// 最近一条计划在静默时段时继续找下一条有效计划；全部计划静默时返回 nil（UI 显示空态）。
+    /// 静默参数与 `rescheduleAll` 完全同源（ChimeSettings），不复制第二套算法。
     func nextUpcoming() -> (item: ChimeItem, atMillis: Int64)? {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let zone = ChimeSettings.zone()
+        let quietEnabled = ChimeSettings.isQuietEnabled()
+        let quietStart = ChimeSettings.quietStart()
+        let quietEnd = ChimeSettings.quietEnd()
         var best: (ChimeItem, Int64)?
         for item in items where masterEnabled {
-            let t = ChimeTimeMath.nextTriggerMillis(hour: item.hour, minute: item.minute,
-                                                    nowMillis: now, zone: zone, daysMask: item.daysOfWeek)
+            let t = ChimeTimeMath.nextValidTriggerMillis(hour: item.hour, minute: item.minute,
+                                                         nowMillis: now, zone: zone,
+                                                         daysMask: item.daysOfWeek,
+                                                         quietEnabled: quietEnabled,
+                                                         quietStartMinute: quietStart,
+                                                         quietEndMinute: quietEnd)
+            guard t > 0 else { continue }
             if best == nil || t < best!.1 { best = (item, t) }
         }
         return best.map { ($0.0, $0.1) }

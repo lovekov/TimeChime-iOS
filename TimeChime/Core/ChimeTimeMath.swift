@@ -93,6 +93,49 @@ enum ChimeTimeMath {
         return minuteOfDay >= quietStartMinute || minuteOfDay < quietEndMinute
     }
 
+    /// 「下次报时」用的有效性触发时刻（复审手册第三阶段）：
+    /// 与 `NotificationPlan` 的调度有效性规则一致——排除**静默时段内不会生成通知**的计划，
+    /// 静默计划继续向后找下一条真正有效的触发；未启用静默时与 `nextTriggerMillis` 完全一致。
+    /// `isEveryDay` 的计划静默判定按计划时刻本身（与 `ChimeNotificationPlanner.requests` 主报时口径相同）。
+    static func nextValidTriggerMillis(hour: Int, minute: Int, nowMillis: Int64,
+                                       zone: TimeZone, daysMask: Int = ChimeItem.allDaysMask,
+                                       quietEnabled: Bool = false,
+                                       quietStartMinute: Int = 0, quietEndMinute: Int = 0) -> Int64 {
+        precondition((0...23).contains(hour) && (0...59).contains(minute), "非法时间: \(hour):\(minute)")
+        precondition((1...ChimeItem.allDaysMask).contains(daysMask), "daysMask 至少启用一天: \(daysMask)")
+        for offset in 0...7 {
+            let target = localTimeMillis(base: nowMillis, offsetDays: offset, hour: hour, minute: minute, zone: zone)
+            if target <= nowMillis { continue } // 今天此刻已过去（仅 offset=0 可能）
+            let d = Date(timeIntervalSince1970: Double(target) / 1000)
+            let androidDay = ((calendar(zone).component(.weekday, from: d) + 5) % 7) + 1
+            guard ChimeItem.isEnabledDay(daysMask, androidDay) else { continue }
+            if quietEnabled {
+                let minuteOfDay = calComponentHour(zone, d) * 60 + calComponentMinute(zone, d)
+                if isInQuietPeriod(minuteOfDay,
+                                   quietStartMinute: quietStartMinute,
+                                   quietEndMinute: quietEndMinute) {
+                    continue // 静默时段内的这次触发不会生成通知，继续找下一条
+                }
+            }
+            return target
+        }
+        // daysMask 非空时 7 天内必命中启用日；若整天都在静默时段（如 21:00–06:00 且计划只在夜间），
+        // 属于「当前没有有效计划」，返回 0 由 UI 显示空态。
+        return 0
+    }
+
+    private static func calComponentHour(_ zone: TimeZone, _ d: Date) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        return cal.component(.hour, from: d)
+    }
+
+    private static func calComponentMinute(_ zone: TimeZone, _ d: Date) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        return cal.component(.minute, from: d)
+    }
+
     /// 便捷入口：判断「现在」是否处于静默时段（按指定时区的本地时间）。
     static func isQuietNow(nowMillis: Int64, zone: TimeZone, quietStartMinute: Int, quietEndMinute: Int) -> Bool {
         isInQuietPeriod(minuteOfDay(nowMillis: nowMillis, zone: zone),

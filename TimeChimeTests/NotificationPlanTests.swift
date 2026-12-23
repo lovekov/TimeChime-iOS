@@ -74,26 +74,216 @@ final class NotificationPlanTests: XCTestCase {
     }
 
     func testPreludeWallTimeSecondsDomain() {
-        // 08:00 提前 60s → 07:59；提前 120s → 07:58。
-        XCTAssertEqual(ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 60).hour, 7)
-        XCTAssertEqual(ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 60).minute, 59)
-        XCTAssertFalse(ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 60).crossedMidnight)
+        // 秒级精度（复审手册第一阶段）：08:00 提前 60s → 07:59:00；提前 120s → 07:58:00。
+        let p60 = ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 60)
+        XCTAssertEqual(p60.hour, 7)
+        XCTAssertEqual(p60.minute, 59)
+        XCTAssertEqual(p60.second, 0)
+        XCTAssertFalse(p60.crossedMidnight)
 
         let p120 = ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 120)
         XCTAssertEqual(p120.hour, 7)
         XCTAssertEqual(p120.minute, 58)
+        XCTAssertEqual(p120.second, 0)
 
-        // 08:00 提前 30s → 触发器分钟粒度向下取整到 07:59（iOS 日历触发器无法在 07:59:30 触发）。
+        // 08:00 提前 30s → 07:59:30（保留真实秒位，不再截断到整分）。
         let p30 = ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 30)
         XCTAssertEqual(p30.hour, 7)
         XCTAssertEqual(p30.minute, 59)
+        XCTAssertEqual(p30.second, 30)
 
-        // 00:00 提前 60s → 前一天 23:59。
-        let wrap = ChimeNotificationPlanner.preludeWallTime(hour: 0, minute: 0, leadSeconds: 60)
-        XCTAssertEqual(wrap.hour, 23)
-        XCTAssertEqual(wrap.minute, 59)
-        XCTAssertTrue(wrap.crossedMidnight)
+        // 08:00 提前 10s → 07:59:50。
+        let p10 = ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 0, leadSeconds: 10)
+        XCTAssertEqual(p10.hour, 7)
+        XCTAssertEqual(p10.minute, 59)
+        XCTAssertEqual(p10.second, 50)
+
+        // 08:01 提前 10s → 08:00:50。
+        let p801 = ChimeNotificationPlanner.preludeWallTime(hour: 8, minute: 1, leadSeconds: 10)
+        XCTAssertEqual(p801.hour, 8)
+        XCTAssertEqual(p801.minute, 0)
+        XCTAssertEqual(p801.second, 50)
+
+        // 00:00 提前 30s → 前一天 23:59:30；00:00 提前 60s → 前一天 23:59:00。
+        let wrap30 = ChimeNotificationPlanner.preludeWallTime(hour: 0, minute: 0, leadSeconds: 30)
+        XCTAssertEqual(wrap30.hour, 23)
+        XCTAssertEqual(wrap30.minute, 59)
+        XCTAssertEqual(wrap30.second, 30)
+        XCTAssertTrue(wrap30.crossedMidnight)
+        let wrap60 = ChimeNotificationPlanner.preludeWallTime(hour: 0, minute: 0, leadSeconds: 60)
+        XCTAssertEqual(wrap60.hour, 23)
+        XCTAssertEqual(wrap60.minute, 59)
+        XCTAssertEqual(wrap60.second, 0)
+        XCTAssertTrue(wrap60.crossedMidnight)
     }
+
+    /// 复审手册第一阶段：请求模型在 DateComponents/指纹中保留真实秒位。
+    func testPreludeRequestKeepsSecondsInComponentsAndFingerprint() {
+        let item = makeItem(id: 9, hour: 8, minute: 0)
+        let reqs = ChimeNotificationPlanner.requests(for: item, soundFileName: "c.wav",
+                                                     preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                     quiet: .disabled, fixedZone: shanghai)
+        let pre = reqs.first { $0.kind == .prelude }!
+        XCTAssertEqual(pre.second, 30, "提前 30s 的请求必须携带秒位 30")
+        XCTAssertEqual(pre.hour, 7)
+        XCTAssertEqual(pre.minute, 59)
+
+        let comps = ChimeNotificationPlanner.dateComponents(for: pre)
+        XCTAssertEqual(comps.second, 30, "DateComponents.second 必须保留请求秒位（不再硬编码 0）")
+        XCTAssertEqual(comps.hour, 7)
+        XCTAssertEqual(comps.minute, 59)
+        XCTAssertEqual(comps.calendar?.timeZone.identifier, "Asia/Shanghai")
+        XCTAssertEqual(comps.timeZone?.identifier, "Asia/Shanghai")
+
+        let main = reqs.first { $0.kind == .main }!
+        XCTAssertEqual(main.second, 0, "主报时秒恒为 0")
+        XCTAssertEqual(ChimeNotificationPlanner.dateComponents(for: main).second, 0)
+
+        // 指纹包含秒：提前量 10s → 30s 的变化必须使指纹不同（旧请求被替换）。
+        let pre10 = ChimeNotificationPlanner.requests(for: item, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 10,
+                                                      quiet: .disabled, fixedZone: shanghai)
+            .first { $0.kind == .prelude }!
+        XCTAssertNotEqual(pre10.fingerprint, pre.fingerprint,
+                          "提前量 10s→30s 只差秒位，指纹必须不同才能触发对账替换")
+        XCTAssertEqual(pre10.identifier, pre.identifier, "同一条目同一启用日标识不变（同 ID 先删后建）")
+
+        // 跨午夜固定时区：周一 00:00 提前 30s → 周日 23:59:30，weekday 仍回退一天。
+        let midnight = makeItem(id: 10, hour: 0, minute: 0, days: 0b0000001)
+        let midReqs = ChimeNotificationPlanner.requests(for: midnight, soundFileName: "c.wav",
+                                                        preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                        quiet: .disabled, fixedZone: shanghai)
+        let midPre = midReqs.first { $0.kind == .prelude }!
+        XCTAssertEqual(midPre.hour, 23)
+        XCTAssertEqual(midPre.minute, 59)
+        XCTAssertEqual(midPre.second, 30)
+        XCTAssertEqual(midPre.weekday, 1, "跨午夜提前提醒星期回退一天（周日）")
+        let midNext = ChimeNotificationPlanner.nextTriggerMillis(for: midPre, afterMillis: anchor, deviceZone: tokyo)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = shanghai
+        let midDate = Date(timeIntervalSince1970: Double(midNext) / 1000)
+        XCTAssertEqual(cal.component(.second, from: midDate), 30, "nextTriggerMillis 复算也应落在 :30 秒")
+        XCTAssertEqual(cal.component(.minute, from: midDate), 59)
+    }
+
+    /// 复审手册第二阶段：提前提醒独立静默判断。
+    func testPreludeQuietPeriodIsIndependentFromMain() {
+        let quiet = QuietConfig(enabled: true, startMinute: 21 * 60, endMinute: 6 * 60)
+
+        // 06:00 主报时 + 30s 提前 → 05:59:30 在静默内：主报时保留，提前提醒取消。
+        let atBoundary = makeItem(id: 1, hour: 6, minute: 0)
+        let reqs1 = ChimeNotificationPlanner.requests(for: atBoundary, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                      quiet: quiet, fixedZone: nil)
+        XCTAssertEqual(reqs1.map(\.kind), [.main], "05:59:30 的提前叮咚被单独取消，主报时 06:00 保留")
+
+        // 06:01 主报时 + 30s 提前 → 06:00:30 已离开静默：两者均保留。
+        let afterBoundary = makeItem(id: 2, hour: 6, minute: 1)
+        let reqs2 = ChimeNotificationPlanner.requests(for: afterBoundary, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                      quiet: quiet, fixedZone: nil)
+        XCTAssertEqual(Set(reqs2.map(\.kind)), [.main, .prelude], "06:00:30 不在静默内，主/提前均保留")
+
+        // 05:59 主报时（静默内）→ 主/提前均不生成。
+        let inside = makeItem(id: 3, hour: 5, minute: 59)
+        XCTAssertTrue(ChimeNotificationPlanner.requests(for: inside, soundFileName: "c.wav",
+                                                        preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                        quiet: quiet, fixedZone: nil).isEmpty)
+
+        // 21:00 主报时恰在静默开始边界（[21:00, 06:00) 含 21:00）→ 主报时被取消；
+        // 20:59:30 提前叮咚不在静默内，但计划整体已静默 → 不生成任何请求（主报时优先级判定在先）。
+        let eveningEdge = makeItem(id: 4, hour: 21, minute: 0)
+        XCTAssertTrue(ChimeNotificationPlanner.requests(for: eveningEdge, soundFileName: "c.wav",
+                                                        preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                        quiet: quiet, fixedZone: nil).isEmpty,
+                      "21:00 属静默区间 [21:00,06:00)，整条计划不生成")
+        // 20:30 主报时 + 30s 提前 = 20:29:30：两者均不在静默内，均保留（各自独立判断通过）。
+        let eveningBefore = makeItem(id: 8, hour: 20, minute: 30)
+        let reqs8 = ChimeNotificationPlanner.requests(for: eveningBefore, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                      quiet: quiet, fixedZone: nil)
+        XCTAssertEqual(Set(reqs8.map(\.kind)), [.main, .prelude], "20:29:30 与 20:30 均不在静默内")
+
+        // 静默关闭：任意时间两种请求均生成。
+        let anyTime = makeItem(id: 5, hour: 23, minute: 30)
+        let reqs5 = ChimeNotificationPlanner.requests(for: anyTime, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 30,
+                                                      quiet: .disabled, fixedZone: nil)
+        XCTAssertEqual(Set(reqs5.map(\.kind)), [.main, .prelude], "静默关闭时不受限制")
+
+        // 秒级边界：05:59:59（提前 1s）仍在静默内被取消；06:00:00 主报时保留。
+        let edge1s = makeItem(id: 6, hour: 6, minute: 0)
+        let reqs6 = ChimeNotificationPlanner.requests(for: edge1s, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 1,
+                                                      quiet: quiet, fixedZone: nil)
+        XCTAssertEqual(reqs6.map(\.kind), [.main], "05:59:59 仍属静默分钟，提前叮咚取消")
+
+        // 06:00:59（提前 59s？否）——用 06:01 主报时 + 59s 提前 = 06:00:01，已离开静默。
+        let edgeAfter = makeItem(id: 7, hour: 6, minute: 1)
+        let reqs7 = ChimeNotificationPlanner.requests(for: edgeAfter, soundFileName: "c.wav",
+                                                      preludeSoundFileName: "p.wav", leadSeconds: 59,
+                                                      quiet: quiet, fixedZone: nil)
+        XCTAssertEqual(Set(reqs7.map(\.kind)), [.main, .prelude], "06:00:01 已离开静默（结束边界分钟之后）")
+    }
+
+    /// 复审手册第三阶段：下次报时排除静默计划（纯逻辑直接测 ChimeTimeMath）。
+    func testNextValidTriggerSkipsQuietPlans() {
+        let quietStart = 21 * 60, quietEnd = 6 * 60
+        // 锚点：2026-12-23（周三）上海 10:00 = 02:00 UTC = 1_797_991_200_000。
+        let anchor10am: Int64 = 1_797_991_200_000
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = shanghai
+        let anchorDate = Date(timeIntervalSince1970: Double(anchor10am) / 1000)
+        XCTAssertEqual(cal.component(.weekday, from: anchorDate), 4, "锚点应为周三（iOS weekday 4）")
+
+        // 案例A：计划 06:00（静默结束边界，生效）——与 nextTriggerMillis 一致。
+        let a = ChimeTimeMath.nextValidTriggerMillis(hour: 6, minute: 0, nowMillis: anchor10am,
+                                                     zone: shanghai, quietEnabled: true,
+                                                     quietStartMinute: quietStart, quietEndMinute: quietEnd)
+        XCTAssertEqual(a, ChimeTimeMath.nextTriggerMillis(hour: 6, minute: 0, nowMillis: anchor10am, zone: shanghai))
+
+        // 案例B：计划 23:30（静默内）→ 跳过，落到次日 23:30 也静默 → 一直静默 → 返回 0（空态）。
+        let b = ChimeTimeMath.nextValidTriggerMillis(hour: 23, minute: 30, nowMillis: anchor10am,
+                                                     zone: shanghai, quietEnabled: true,
+                                                     quietStartMinute: quietStart, quietEndMinute: quietEnd)
+        XCTAssertEqual(b, 0, "整条计划都在静默时段内时无有效触发")
+
+        // 案例C：未启用静默时与 nextTriggerMillis 完全一致。
+        let c = ChimeTimeMath.nextValidTriggerMillis(hour: 23, minute: 30, nowMillis: anchor10am,
+                                                     zone: shanghai, quietEnabled: false)
+        XCTAssertEqual(c, ChimeTimeMath.nextTriggerMillis(hour: 23, minute: 30, nowMillis: anchor10am, zone: shanghai))
+
+        // 案例D：仅周五启用的 23:30（静默内周五不生效）→ 返回 0；关闭静默则命中下个周五。
+        let fridayOnly = 0b0010000
+        let d = ChimeTimeMath.nextValidTriggerMillis(hour: 23, minute: 30, nowMillis: anchor10am,
+                                                     zone: shanghai, daysMask: fridayOnly,
+                                                     quietEnabled: true,
+                                                     quietStartMinute: quietStart, quietEndMinute: quietEnd)
+        XCTAssertEqual(d, 0)
+        let dOff = ChimeTimeMath.nextValidTriggerMillis(hour: 23, minute: 30, nowMillis: anchor10am,
+                                                        zone: shanghai, daysMask: fridayOnly,
+                                                        quietEnabled: false)
+        XCTAssertGreaterThan(dOff, 0)
+        let dOffDate = Date(timeIntervalSince1970: Double(dOff) / 1000)
+        XCTAssertEqual(cal.component(.weekday, from: dOffDate), 6, "静默关闭时命中周五 23:30")
+
+        // 案例E：跨午夜静默 22:00–01:00，计划 00:30（静默内）→ 0；计划 01:30（刚离开静默）→ 正常。
+        let nightQuiet = (quietEnabled: true, start: 22 * 60, end: 1 * 60)
+        let e1 = ChimeTimeMath.nextValidTriggerMillis(hour: 0, minute: 30, nowMillis: anchor10am,
+                                                      zone: shanghai, quietEnabled: true,
+                                                      quietStartMinute: nightQuiet.start, quietEndMinute: nightQuiet.end)
+        XCTAssertEqual(e1, 0, "00:30 在跨午夜静默 22:00–01:00 内")
+        let e2 = ChimeTimeMath.nextValidTriggerMillis(hour: 1, minute: 30, nowMillis: anchor10am,
+                                                      zone: shanghai, quietEnabled: true,
+                                                      quietStartMinute: nightQuiet.start, quietEndMinute: nightQuiet.end)
+        XCTAssertGreaterThan(e2, 0, "01:30 已离开跨午夜静默")
+        // 固定时区一致性：东京时区计划 01:30，跟随系统（东京）与固定东京结果一致。
+        let e2Fixed = ChimeTimeMath.nextValidTriggerMillis(hour: 1, minute: 30, nowMillis: anchor10am,
+                                                           zone: tokyo, quietEnabled: true,
+                                                           quietStartMinute: nightQuiet.start, quietEndMinute: nightQuiet.end)
+        XCTAssertGreaterThan(e2Fixed, 0)
+    }
+
 
     func testPreludeWeekdayShiftsBackAcrossMidnight() {
         // 周一 00:00 提前 60s → 周日 23:59：主报时 weekday=2（周一），提前提醒 weekday=1（周日）。

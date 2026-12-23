@@ -124,8 +124,12 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 8)
-                } else {
+                } else if coordinator.items.isEmpty {
                     Text("还没有报时计划，点下方「添加报时」开始")
+                        .foregroundStyle(.secondary)
+                } else {
+                    // 有计划但当前没有任何「会真正生成通知」的触发（如计划全部落在静默时段内）。
+                    Text("当前时段没有生效的报时计划（静默时段内的计划不触发）")
                         .foregroundStyle(.secondary)
                 }
                 if coordinator.masterEnabled, !coordinator.failedItemIds.isEmpty {

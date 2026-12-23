@@ -38,9 +38,11 @@ final class UNNotificationBackend: PendingNotificationBackend {
             "item_id": request.itemId,
             "hour": request.hour,
             "minute": request.minute,
+            "second": request.second,
             "kind": request.kind.rawValue,
             "fp_hour": request.hour,
             "fp_minute": request.minute,
+            "fp_second": request.second,
             "fp_weekday": request.weekday,
             "fp_tz": request.timeZoneId ?? "",
             "fp_sound": request.soundFileName,
@@ -88,7 +90,10 @@ final class UNNotificationBackend: PendingNotificationBackend {
               let body = info["fp_body"] as? String else {
             return .legacy
         }
-        return RequestFingerprint(hour: hour, minute: minute, weekday: weekday,
+        // 秒位为后加字段：旧版本请求没有 fp_second，按 0 还原（旧请求必然因其他字段差异被重建；
+        // 与 fp_hour 等同批写入的请求秒位保真）。
+        let second = (info["fp_second"] as? NSNumber)?.intValue ?? 0
+        return RequestFingerprint(hour: hour, minute: minute, second: second, weekday: weekday,
                                   timeZoneId: tz, soundFileName: sound,
                                   title: title, body: body)
     }
