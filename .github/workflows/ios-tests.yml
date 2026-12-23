@@ -138,7 +138,10 @@ jobs:
           xcrun simctl launch --console-pty "$UDID" com.timechime.app > launch.log 2>&1 &
           LAUNCH_PID=$!
           sleep 12
-          xcrun simctl io "$UDID" screenshot home.png
+          # 截图为辅助产物：iOS 27.2+ 模拟器（如 iPhone Duo）有多个显示器，需显式 --display；失败不判失败
+          xcrun simctl io "$UDID" screenshot --display=1 home.png 2>/dev/null \
+            || xcrun simctl io "$UDID" screenshot home.png 2>/dev/null \
+            || echo "⚠️ 截图未生成（不影响冒烟结论）"
           if kill -0 "$LAUNCH_PID" 2>/dev/null; then
             echo "✅ App still running after 12s (simctl pid $LAUNCH_PID)"
           else
@@ -339,7 +342,11 @@ jobs:
           xcrun simctl launch --console-pty "$UDID" com.timechime.app > launch.log 2>&1 &
           LAUNCH_PID=$!
           sleep 12
-          xcrun simctl io "$UDID" screenshot home.png
+          # 截图为辅助产物：iOS 27.2+ 模拟器（如 iPhone Duo）有多个显示器，需显式 --display；
+          # 截图失败不判失败（冒烟结论取决于存活/诊断日志/崩溃报告三项检查）
+          xcrun simctl io "$UDID" screenshot --display=1 home.png 2>/dev/null \
+            || xcrun simctl io "$UDID" screenshot home.png 2>/dev/null \
+            || echo "⚠️ 截图未生成（模拟器显示器差异，不影响冒烟结论）"
           if kill -0 "$LAUNCH_PID" 2>/dev/null; then
             echo "✅ App still running after 12s (simctl pid $LAUNCH_PID)"
           else
