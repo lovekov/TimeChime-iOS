@@ -11,16 +11,24 @@
 #
 # 说明：runner 镜像随时间更新，脚本会自动挑选一台可用的 iPhone 模拟器，
 # 不固定 OS 版本，避免镜像升级后 destination 失效。
+#
+# 工具链双轨（source(4) 最终收尾手册 §4）：
+# - 旧工具链：`macos-15`（Xcode 16.4 / iOS 18 SDK）——保留既有兼容检查；
+# - 新工具链：`xcode-27`（GitHub 官方 Xcode 通用镜像，macOS 27 arm64，含 Xcode 27 与对应 iOS SDK/模拟器）。
+# 两套任务分别显示结果，不互相替代；不以提高部署目标（IPHONEOS_DEPLOYMENT_TARGET 保持 18.0）换取编译通过。
+# - 纯逻辑层（Swift Package，仅依赖 Foundation）另由 Linux Swift 容器任务 `swift-package` 执行 `swift test`。
 
 name: iOS Tests (Simulator)
 
 on:
   push:
-    paths: ["**/*.swift", "**/project.pbxproj", ".github/workflows/ios-tests.yml"]
+    paths: ["**/*.swift", "**/project.pbxproj", "Package.swift", ".github/workflows/ios-tests.yml"]
   workflow_dispatch:
 
 jobs:
+  # ───────────────────────── 旧工具链：macos-15 / Xcode 16.4 ─────────────────────────
   test:
+    name: iOS Tests (Simulator · Xcode 16.4)
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -28,7 +36,10 @@ jobs:
 
       - name: Show toolchain
         run: |
+          sw_vers
+          uname -m
           xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
           xcrun simctl list devices available | head -20
 
       - name: Pick an available iPhone simulator
@@ -69,11 +80,12 @@ jobs:
         if: always()
         run: |
           echo "## Test result" >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -version >> "$GITHUB_STEP_SUMMARY" || true
           grep -E "Test Suite|Executed .* tests|TEST (SUCCEEDED|FAILED)" build.log | tail -20 >> "$GITHUB_STEP_SUMMARY" || true
           grep -q "TEST SUCCEEDED" build.log || { echo "❌ 测试失败"; exit 1; }
 
   smoke:
-    name: App launch smoke (Simulator)
+    name: App launch smoke (Simulator · Xcode 16.4)
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -81,6 +93,8 @@ jobs:
 
       - name: Show toolchain
         run: |
+          sw_vers
+          uname -m
           xcodebuild -version
           xcrun simctl list devices available | grep -E "^--|iPhone" | head -30
 
@@ -177,3 +191,245 @@ jobs:
             echo "- 模拟器构建：❌ 失败" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
+  # ───────────────────────── 新工具链：xcode-27 / Xcode 27 + iOS 27 SDK ─────────────────────────
+  test-xcode27:
+    name: iOS Tests (Simulator · Xcode 27)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          set -o pipefail
+          {
+            echo "macOS:"; sw_vers
+            echo "Arch:"; uname -m
+            echo "Xcode:"; xcodebuild -version
+            echo "SDKs:"; xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+            echo "Swift:"; swift --version
+            echo "Runtimes:"; xcrun simctl list runtimes || true
+            echo "Devices:"; xcrun simctl list devices available | head -30
+          } 2>&1 | tee toolchain.log
+
+      - name: Check Swift Package dependency resolution
+        run: |
+          set -o pipefail
+          swift package resolve 2>&1 | tee resolve.log
+          swift package describe 2>&1 | tee -a resolve.log
+          # 纯逻辑层（Core 仅依赖 Foundation）在 Xcode 27 Swift 工具链下单独构建校验
+          swift build --target TimeChime 2>&1 | tee -a resolve.log
+
+      - name: Pick an available iPhone simulator
+        id: sim
+        run: |
+          DEV=$(xcrun simctl list devices available \
+               | grep -Eo 'iPhone [0-9A-Za-z ]+ \(' | head -1 | sed 's/ (.*//;s/ *$//')
+          test -n "$DEV"
+          echo "device=$DEV" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $DEV"
+          xcrun simctl list devices available | grep -F "$DEV" | head -3 | tee -a toolchain.log || true
+
+      - name: Build & run unit tests on iOS Simulator
+        run: |
+          set -o pipefail
+          rm -rf TestResults.xcresult
+          xcodebuild test \
+            -project TimeChime.xcodeproj \
+            -scheme TimeChime \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.device }}" \
+            -parallel-testing-enabled NO \
+            -resultBundlePath TestResults.xcresult \
+            2>&1 | tee build.log | tail -40
+
+      - name: Show failed tests
+        if: always()
+        run: |
+          echo "### Failed tests (Xcode 27)" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "error:|Test Case .* failed|Test suite .* failed" build.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo "--- failed tests in console ---"
+          grep -E "error:|Test Case .* failed|Test suite .* failed" build.log | head -60 || true
+
+      - name: Extract test results summary (xcresult)
+        if: always()
+        run: |
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path TestResults.xcresult 2>&1 | tee xcresult-summary.txt || true
+          fi
+
+      - name: Upload full test logs & report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode27-test-logs
+          path: |
+            build.log
+            resolve.log
+            toolchain.log
+            xcresult-summary.txt
+            TestResults.xcresult
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Summarize results
+        if: always()
+        run: |
+          {
+            echo "## Test result (Xcode 27)"
+            echo "- runner: \`xcode-27\` / macOS $(sw_vers -productVersion) / $(uname -m)"
+            echo "- simulator: ${{ steps.sim.outputs.device }}"
+            echo '```'
+            xcodebuild -version || true
+            xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+            echo '```'
+            grep -E "Test Suite|Executed .* tests|TEST (SUCCEEDED|FAILED)" build.log | tail -25 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "TEST SUCCEEDED" build.log || { echo "❌ 测试失败"; exit 1; }
+
+  smoke-xcode27:
+    name: App launch smoke (Simulator · Xcode 27)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun simctl list devices available | grep -E "^--|iPhone" | head -30
+
+      - name: Pick & boot an iPhone simulator
+        id: sim
+        run: |
+          LINE=$(xcrun simctl list devices available | grep -E '^ +iPhone .*\([0-9A-F-]{36}\)' | tail -1)
+          echo "picked: $LINE"
+          UDID=$(echo "$LINE" | grep -Eo '[0-9A-F-]{36}')
+          NAME=$(echo "$LINE" | sed -E 's/^ +//; s/ \(.*//')
+          test -n "$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $NAME ($UDID)"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build app for simulator (Debug)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project TimeChime.xcodeproj \
+            -scheme TimeChime \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee smoke-build.log | tail -30
+
+      - name: Install, launch & verify app stays alive
+        run: |
+          set -o pipefail
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP=$(find build/dd/Build/Products -maxdepth 2 -name 'TimeChime.app' -type d | head -1)
+          test -n "$APP"
+          echo "App bundle: $APP"
+          ls -la "$APP"
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch --console-pty "$UDID" com.timechime.app > launch.log 2>&1 &
+          LAUNCH_PID=$!
+          sleep 12
+          xcrun simctl io "$UDID" screenshot home.png
+          if kill -0 "$LAUNCH_PID" 2>/dev/null; then
+            echo "✅ App still running after 12s (simctl pid $LAUNCH_PID)"
+          else
+            echo "❌ App exited within 12s"
+            cat launch.log
+            exit 1
+          fi
+          sleep 3
+          DATA=$(xcrun simctl get_app_container "$UDID" com.timechime.app data)
+          test -n "$DATA"
+          PLIST="$DATA/Library/Preferences/com.timechime.app.plist"
+          if /usr/libexec/PlistBuddy -c 'Print :diag_log_v1' "$PLIST" 2>/dev/null | grep -q "通知授权刷新"; then
+            echo "✅ App 启动链路已执行（诊断日志包含授权刷新记录）"
+          else
+            echo "⚠️ 诊断日志未见「通知授权刷新」（可能仍在异步执行，不判失败）"
+          fi
+          CRASH=$(ls -1 ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i 'TimeChime' || true)
+          if [ -n "$CRASH" ]; then
+            echo "❌ Crash report found:"; echo "$CRASH"; exit 1
+          fi
+          echo "✅ No crash report"
+          ls -la home.png launch.log
+          kill "$LAUNCH_PID" 2>/dev/null || true
+          xcrun simctl terminate "$UDID" com.timechime.app >/dev/null 2>&1 || true
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-smoke-xcode27
+          path: |
+            home.png
+            launch.log
+            smoke-build.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Summarize smoke
+        if: always()
+        run: |
+          echo "## Simulator launch smoke (Xcode 27)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- device: ${{ steps.sim.outputs.name }} (${{ steps.sim.outputs.udid }})" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "BUILD SUCCEEDED|error:" smoke-build.log | tail -5 >> "$GITHUB_STEP_SUMMARY" || true
+          if grep -q "BUILD SUCCEEDED" smoke-build.log; then
+            echo "- 模拟器构建：✅ BUILD SUCCEEDED" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 模拟器构建：❌ 失败" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  # ───────────────────────── 纯逻辑层：Linux Swift Package（swift test，全量容器测试） ─────────────────────────
+  swift-package:
+    name: Swift Package tests (Linux container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          swift --version
+          uname -a
+
+      - name: Check Swift Package dependency resolution
+        run: |
+          set -o pipefail
+          swift package resolve 2>&1 | tee resolve.log
+          swift package describe 2>&1 | tee -a resolve.log
+
+      - name: Run Swift Package tests (pure logic layer)
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee swift-test.log | tail -40
+
+      - name: Upload Swift Package test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-package-test-log
+          path: |
+            swift-test.log
+            resolve.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Summarize Swift Package tests
+        if: always()
+        run: |
+          echo "## Swift Package tests (Linux container)" >> "$GITHUB_STEP_SUMMARY"
+          swift --version >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E "Executed .* tests|error:" swift-test.log | tail -10 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -qE "Executed [0-9]+ tests?, with 0 failures" swift-test.log || { echo "❌ Swift Package 测试失败"; exit 1; }

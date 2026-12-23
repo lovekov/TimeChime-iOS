@@ -13,6 +13,12 @@
 # 4. 解压得到 TimeChime-unsigned.ipa，按本仓库 Docs/README-iOS.md 的侧载指引安装。
 #
 # 公开仓库完全免费（macOS runner 计费倍率 10x，但公开仓库不计费）。
+#
+# 工具链双轨（source(4) 最终收尾手册 §4）：
+# - 旧工具链：`macos-15`（Xcode 16.4 / iOS 18 SDK）——保留既有兼容归档检查；
+# - 新工具链：`xcode-27`（GitHub 官方 Xcode 通用镜像，macOS 27 arm64，含 Xcode 27 与对应 iOS SDK）。
+# 两套任务分别显示结果；部署目标保持 18.0（不因新 Xcode 提高 IPHONEOS_DEPLOYMENT_TARGET）。
+# 注意：产出为**未签名 IPA**（归档自 Archive 产物，不是模拟器构建包），侧载前须自行签名。
 
 name: iOS Build (unsigned IPA)
 
@@ -22,7 +28,9 @@ on:
   workflow_dispatch:
 
 jobs:
+  # ───────────────────────── 旧工具链：macos-15 / Xcode 16.4 ─────────────────────────
   build:
+    name: Archive (Xcode 16.4)
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -30,8 +38,13 @@ jobs:
 
       - name: Show toolchain
         run: |
-          xcodebuild -version
-          xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+          set -o pipefail
+          {
+            echo "macOS:"; sw_vers
+            echo "Arch:"; uname -m
+            echo "Xcode:"; xcodebuild -version
+            echo "SDKs:"; xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+          } 2>&1 | tee toolchain.log
 
       - name: Archive (unsigned, Release)
         run: |
@@ -94,9 +107,119 @@ jobs:
           path: TimeChime-unsigned.ipa
           retention-days: 30
 
+      - name: Upload archive log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-log
+          path: |
+            archive.log
+            toolchain.log
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Summarize
         if: always()
         run: |
           echo "## Build result" >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -version >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E "ARCHIVE SUCCEEDED|BUILD SUCCEEDED|error:" archive.log | tail -10 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log || { echo "❌ 归档失败"; exit 1; }
+
+  # ───────────────────────── 新工具链：xcode-27 / Xcode 27 + iOS 27 SDK ─────────────────────────
+  build-xcode27:
+    name: Archive (Xcode 27)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          set -o pipefail
+          {
+            echo "macOS:"; sw_vers
+            echo "Arch:"; uname -m
+            echo "Xcode:"; xcodebuild -version
+            echo "SDKs:"; xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
+          } 2>&1 | tee toolchain.log
+
+      - name: Archive (unsigned, Release)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project TimeChime.xcodeproj \
+            -scheme TimeChime \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build27/TimeChime.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            2>&1 | tee archive.log | tail -40
+
+      - name: Verify archive
+        run: |
+          set -o pipefail
+          test -d build27/TimeChime.xcarchive/Products/Applications/TimeChime.app
+          APP=build27/TimeChime.xcarchive/Products/Applications/TimeChime.app
+          echo "App bundle contents:"
+          ls -la "$APP"
+          test -x "$APP/TimeChime"
+          test -f "$APP/Assets.car"
+          test -f "$APP/chime_ding.wav"
+          BIN="$APP/TimeChime"
+          ARCH=$(lipo -archs "$BIN")
+          echo "Binary archs: $ARCH"
+          echo "$ARCH" | grep -qw arm64 || { echo "❌ 缺少 arm64 设备架构"; exit 1; }
+          MINOS=$(vtool -show-build "$BIN" 2>/dev/null | awk '/minos/{print $2; exit}')
+          echo "Minimum OS: $MINOS"
+          [ "$MINOS" = "18.0" ] || { echo "❌ 最低系统应为 18.0，实际 $MINOS"; exit 1; }
+          BID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          NAME=$(plutil -extract CFBundleDisplayName raw "$APP/Info.plist")
+          VER=$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")
+          BUILD=$(plutil -extract CFBundleVersion raw "$APP/Info.plist")
+          [ "$BID" = "com.timechime.app" ] || { echo "❌ Bundle ID 异常：$BID"; exit 1; }
+          [ "$VER" = "1.0.0" ] && [ "$BUILD" = "1" ] || { echo "❌ 版本异常：$VER($BUILD)"; exit 1; }
+          echo "Bundle: $BID / $NAME / $VER($BUILD) / minOS $MINOS / archs $ARCH"
+          {
+            echo "## Verify archive (Xcode 27)"
+            echo "- Bundle: \`$BID\` / $NAME / $VER($BUILD) / minOS $MINOS / archs \`$ARCH\`"
+            echo "- 包含 Assets.car + chime_ding.wav ✅"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build27/TimeChime.xcarchive/Products/Applications/TimeChime.app Payload/
+          zip -qry TimeChime-unsigned-xcode27.ipa Payload
+          rm -rf Payload
+          ls -la TimeChime-unsigned-xcode27.ipa
+          shasum -a 256 TimeChime-unsigned-xcode27.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TimeChime-unsigned-ipa-xcode27
+          path: TimeChime-unsigned-xcode27.ipa
+          retention-days: 30
+
+      - name: Upload archive log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode27-archive-logs
+          path: |
+            archive.log
+            toolchain.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Summarize
+        if: always()
+        run: |
+          echo "## Build result (Xcode 27)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- runner: \`xcode-27\` / macOS $(sw_vers -productVersion) / $(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -version >> "$GITHUB_STEP_SUMMARY" || true
           grep -E "ARCHIVE SUCCEEDED|BUILD SUCCEEDED|error:" archive.log | tail -10 >> "$GITHUB_STEP_SUMMARY" || true
           grep -q "ARCHIVE SUCCEEDED" archive.log || { echo "❌ 归档失败"; exit 1; }
