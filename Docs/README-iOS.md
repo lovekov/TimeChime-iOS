@@ -2,10 +2,11 @@
 
 对应 Android 正式版 **v5.1.0（vc143）** 的 iOS 移植工程。SwiftUI 编写，纯本地应用，无网络权限、无第三方依赖。
 
-> **验证状态（2026-12-22，最终交付版）**：
+> **验证状态（2026-12-23 更新，云端 macOS 真模拟器已全绿）**：
 > ① **纯逻辑层已真实编译并通过全部单测**——在 Linux 官方 Swift 6.0.3 容器中 `swift test` 执行 **163 项用例 0 失败**（Core 层 16 个文件 + 14 个测试文件完整参与编译；用例数随四阶段实施手册逐阶段增长：初验 33 → P0 后 94 → P1 后 141 → 最终 163）。首验阶段抓出并修复 4 个问题：`Int/Double` 除法编译错误（ChimeSettings.formatSpeechRate）、**WAV 解码负采样必崩的 `Int16(65535)` trap**（PcmKit.decodeSample，`Int16(bitPattern:)` 修复）、**提前响铃「秒」减到「分钟」上的 60 倍误差**（NotificationScheduler，改为秒域换算）、以及 2 处测试时间锚点错误（`1_797_876_000_000` 实为 02:00 CST 而非注释所写 10:00）。
-> ② **UI / 通知 / 音频渲染三层尚未编译**（依赖 SwiftUI/AVFoundation/UserNotifications，只能在 Apple 平台构建）——首次构建请按第四节清单逐项确认，零星编译错误属首次构建正常修正范围。
+> ② **UI / 通知 / 音频渲染三层已在 Apple 平台真实编译并通过测试**——GitHub Actions 云端 macOS 15（arm64）+ iPhone 16 Pro 模拟器执行 `xcodebuild test`：**168 项（163 容器项 + 5 渲染集成项）0 失败**；`xcodebuild archive` 亦成功产出未签名 IPA（见 ④）。
 > ③ **AlarmKit 为技术验证骨架**：代码已就位（可用性守卫/失败分类/双通道解析），但手册 §10.2 十二项清单**全部待真机验证**——验证完成前用户选择「闹钟级报时」仍自动按普通通知执行并如实提示，绝不伪造成功。
+> ④ **云端验证记录（commit `91bc5c1`，2026-12-23）**：`iOS Tests (Simulator)` 168 项 0 失败（40.063s）；`iOS Build (unsigned IPA)` 成功产出 `TimeChime-unsigned.ipa`（499,577 字节，SHA-256 `9d4a4c6e9a9b2f19147bc5ca5cae41cfdb7f9ae7d350e94eb595a96abbc69a72`）。首次云测暴露并修复 1 个真实缺陷：冷启动首次 TTS 合成在云端模拟器上超过单次 12s 超时（预热后同链路仅 0.5～7s）→ `SpeechRenderer` 首次超时后自动以全新会话重试一次（取消/失败不重试，最坏 24s），重跑全绿。
 
 ---
 
