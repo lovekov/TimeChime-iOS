@@ -9,7 +9,7 @@ final class PcmKitTests: XCTestCase {
     func testTrimSilence() {
         // 5ms 静音 + 100ms 有效 + 5ms 静音：阈值内首尾全裁（保留 5ms 边缘）。
         var samples = [Int16](repeating: 0, count: rate * 50 / 1000)
-        for i in 0..<(rate * 100 / 1000) { samples.append(1000) }
+        for _ in 0..<(rate * 100 / 1000) { samples.append(1000) }
         samples += [Int16](repeating: 0, count: rate * 50 / 1000)
         let trimmed = PcmKit.trimSilence(samples, sampleRate: rate)
         XCTAssertEqual(trimmed.count, rate * 100 / 1000 + 2 * max(1, rate * 5 / 1000),

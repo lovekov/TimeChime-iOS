@@ -74,15 +74,56 @@ struct SoundCleanupReport: Equatable {
     var removed: [String] = []
     /// 文件名 → 删除失败原因。
     var failed: [String: String] = [:]
-    /// 被 pending/delivered/计划引用、但磁盘上不存在（或为空/损坏）的文件。
+    /// 被 pending/保留窗口内 delivered/计划/试听引用、但磁盘上不存在（或为空/损坏）的文件。
     var missingReferenced: [String] = []
 }
 
+/// 已送达通知的音频引用（文件名 + 系统送达时刻毫秒）。
+struct DeliveredSoundRef: Equatable {
+    var fileName: String
+    var deliveredAtMillis: Int64
+}
+
+/// 系统通知音频引用快照（由 NotificationScheduler 从 pending/delivered 通知提取，纯数据可容器测试）。
+struct NotificationSoundSnapshot: Equatable {
+    /// pending（待触发）通知引用的音频文件名：未来仍会播放，永久保留。
+    var pendingNames: [String]
+    /// delivered（已送达）通知的音频引用 + 送达时刻：仅保留短期窗口，过期可回收音频。
+    var deliveredRefs: [DeliveredSoundRef]
+    /// pending 中无法确认音频引用的请求数。
+    var unresolvedPendingCount: Int
+    /// delivered 中无法确认音频引用的通知送达时刻（毫秒）。
+    var unresolvedDeliveredAtMillis: [Int64]
+
+    static let empty = NotificationSoundSnapshot(pendingNames: [], deliveredRefs: [],
+                                                unresolvedPendingCount: 0, unresolvedDeliveredAtMillis: [])
+}
+
+/// 音频保留决策结果（手册复审 §3：音频文件保留集合与漏报审计证据解耦）。
+struct SoundRetentionDecision: Equatable {
+    /// 必须保留的文件名集合。
+    var keep: Set<String>
+    /// 是否允许执行删除：存在无法解析引用的 pending 或保留窗口内 delivered 时为 false（保守跳过）。
+    var safeToClean: Bool
+    /// 触发保守跳过的无法解析引用条数。
+    var unresolvedCount: Int
+}
+
 /// 声音文件生命周期决策（纯逻辑，容器可测）：
-/// 只删除本应用命名空间内、且不再被任何 pending/delivered 请求、当前计划或正在试听的预览引用的文件。
+/// 只删除本应用命名空间内、且不在音频保留集合中的文件。音频保留集合与漏报审计证据相互独立：
+/// - pending 通知引用的音频**永远保留**（未来仍会播放）；
+/// - delivered 通知引用的音频只在送达后**短期保留窗口**内保留，过期后可回收音频文件，
+///   但绝不删除通知元数据（系统 delivered 列表继续供漏报审计使用）；
+/// - 当前计划目标音频与正在试听的预览文件保留；
+/// - 无法确认引用关系时保守跳过删除。
 enum SoundLifecycle {
 
-    /// 引用集合的并集：系统 pending 请求、系统 delivered 通知、当前计划目标、正在试听的预览。
+    /// delivered 通知引用的音频文件短期过渡保留窗口（24 小时）。
+    /// 通知送达瞬间声音已播放完毕，音频仅保留一个短期窗口用于诊断与时钟偏差等边界情况；
+    /// 超过窗口后音频可回收，漏报审计证据（通知元数据）不受任何影响。
+    static let deliveredAudioRetentionMillis: Int64 = 24 * 60 * 60 * 1000
+
+    /// 引用集合的并集：系统 pending 请求、保留窗口内的 delivered 通知、当前计划目标、正在试听的预览。
     static func referencedFiles(pendingSoundNames: [String],
                                 deliveredSoundNames: [String],
                                 planSoundNames: [String],
@@ -95,7 +136,37 @@ enum SoundLifecycle {
         return refs
     }
 
-    /// 可删除文件：本应用命名空间内且未被引用的文件（结果按名称排序稳定）。
+    /// 保留窗口内的 delivered 音频名称：`now - deliveredAt ≤ retentionMillis`（未来时刻按保留处理，保守）。
+    static func retainedDeliveredSoundNames(_ refs: [DeliveredSoundRef],
+                                            nowMillis: Int64,
+                                            retentionMillis: Int64 = SoundLifecycle.deliveredAudioRetentionMillis) -> [String] {
+        refs.filter { nowMillis - $0.deliveredAtMillis <= retentionMillis }.map(\.fileName)
+    }
+
+    /// 音频保留决策（手册复审 §3.2）：
+    /// - pending 引用的音频永远保留；
+    /// - delivered 引用只在送达后短期窗口内保留（过期回收音频，不删通知证据）；
+    /// - 当前计划目标与正在试听的预览保留；
+    /// - 存在无法解析音频引用的 pending 或窗口内 delivered 时返回 `safeToClean = false`（不删任何文件）。
+    static func retentionDecision(snapshot: NotificationSoundSnapshot,
+                                  planSoundNames: Set<String>,
+                                  activePreviewNames: Set<String>,
+                                  nowMillis: Int64,
+                                  retentionMillis: Int64 = SoundLifecycle.deliveredAudioRetentionMillis) -> SoundRetentionDecision {
+        let unresolvedInWindow = snapshot.unresolvedDeliveredAtMillis
+            .filter { nowMillis - $0 <= retentionMillis }.count
+        let unresolved = snapshot.unresolvedPendingCount + unresolvedInWindow
+        let keptDelivered = retainedDeliveredSoundNames(snapshot.deliveredRefs,
+                                                        nowMillis: nowMillis,
+                                                        retentionMillis: retentionMillis)
+        let keep = referencedFiles(pendingSoundNames: snapshot.pendingNames,
+                                   deliveredSoundNames: keptDelivered,
+                                   planSoundNames: Array(planSoundNames),
+                                   activePreviewNames: Array(activePreviewNames))
+        return SoundRetentionDecision(keep: keep, safeToClean: unresolved == 0, unresolvedCount: unresolved)
+    }
+
+    /// 可删除文件：本应用命名空间内且未被引用的文件（结果按名称排序稳定，幂等）。
     static func deletableFiles(allFiles: [String], referenced: Set<String>) -> [String] {
         allFiles
             .filter { SoundNaming.isOwnedSoundFile($0) && !referenced.contains($0) }

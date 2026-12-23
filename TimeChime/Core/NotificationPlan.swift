@@ -108,6 +108,15 @@ enum ChimeNotificationPlanner {
         id.hasPrefix(mainPrefix) || id.hasPrefix(preludePrefix)
     }
 
+    /// 从标识符判断请求类型（历史通知没有 `kind` 字段时的兜底识别，手册 §1.2）：
+    /// `chime-main-*` → main；`chime-pre-*` → prelude；其余（测试通知/无法识别）→ nil。
+    /// 无法识别时调用方不得当作主报时送达证据。
+    static func requestKind(fromIdentifier identifier: String) -> ChimeRequestKind? {
+        if identifier.hasPrefix(mainPrefix) { return .main }
+        if identifier.hasPrefix(preludePrefix) { return .prelude }
+        return nil
+    }
+
     /// Android 星期口径（1=周一…7=周日）→ iOS weekday（1=周日…7=周六）。
     static func iosWeekday(androidDay: Int) -> Int {
         androidDay == 7 ? 1 : androidDay + 1

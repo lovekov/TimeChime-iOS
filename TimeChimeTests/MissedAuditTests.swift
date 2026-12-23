@@ -31,14 +31,108 @@ final class MissedAuditTests: XCTestCase {
                                           delivered: [delivered(at: expected + 3_000)])
         XCTAssertEqual(outcome.status, .delivered)
         XCTAssertFalse(outcome.shouldRecord, "通知已送达，App 后来启动不得报漏报")
-        XCTAssertTrue(outcome.evidence.contains("系统已送达通知"))
+        XCTAssertTrue(outcome.evidence.contains("系统已送达主报时通知"))
     }
 
-    func testPreludeDeliveredEarlyCountsAsDelivered() {
-        // 提前 60 秒的提前提醒送达也算该计划已触发。
-        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now,
-                                          delivered: [delivered(id: "chime-pre-1-daily", at: expected - 60_000)])
+    // MARK: - main / prelude 证据区分（复审 §1：prelude 不能冒充 main）
+
+    func testPreludeDeliveredAloneDoesNotProveMainDelivered() {
+        // 07:58 提前叮咚送达、08:00 主语音未送达 → 不得判定主报时已送达，漏报不得被 prelude 掩盖。
+        let prelude = DeliveredChimeEvidence(identifier: "chime-pre-1-daily", itemId: 1,
+                                             kind: "prelude", deliveredAtMillis: expected - 120_000)
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [prelude])
+        XCTAssertNotEqual(outcome.status, .delivered, "prelude 送达只证明提前提醒已送达")
+        XCTAssertEqual(outcome.status, .possiblyMissed)
+        XCTAssertTrue(outcome.shouldRecord, "main 漏报必须记录")
+    }
+
+    func testPreludeWithinMainAuditWindowStillDoesNotImpersonateMain() {
+        // prelude 送达时刻落在 main 审计窗口内（窗口 ±），仍不得冒充 main。
+        let prelude = DeliveredChimeEvidence(identifier: "chime-pre-1-daily", itemId: 1,
+                                             kind: "prelude", deliveredAtMillis: expected - 30_000)
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [prelude])
+        XCTAssertEqual(outcome.status, .possiblyMissed)
+        XCTAssertNotEqual(outcome.status, .delivered)
+    }
+
+    func testPreludePlusScheduleFailureIsConfirmedMissed() {
+        // prelude 送达但 main 未送达，且调度证据显示 main 失败 → 确定漏报仍成立。
+        let prelude = DeliveredChimeEvidence(identifier: "chime-pre-1-daily", itemId: 1,
+                                             kind: "prelude", deliveredAtMillis: expected - 30_000)
+        let fail = ScheduleEvidence(ok: false, failureKind: ScheduleFailureKind.capacityLimit.rawValue,
+                                    recordedAtMillis: expected - 60_000)
+        let outcome = MissedAuditor.audit(entry: entry(evidence: fail), nowMillis: now, delivered: [prelude])
+        XCTAssertEqual(outcome.status, .confirmedMissed)
+        XCTAssertTrue(outcome.shouldRecord)
+    }
+
+    func testMainAndPreludeBothDeliveredIsDeliveredWithoutDuplicateRecord() {
+        let (d, name) = makeDefaults()
+        defer { d.removePersistentDomain(forName: name) }
+        let main = delivered(at: expected + 1_000)
+        let prelude = DeliveredChimeEvidence(identifier: "chime-pre-1-daily", itemId: 1,
+                                             kind: "prelude", deliveredAtMillis: expected - 30_000)
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [prelude, main])
         XCTAssertEqual(outcome.status, .delivered)
+        MissedChimeStore.apply([outcome], nowMillis: now, d)
+        MissedChimeStore.apply([outcome], nowMillis: now + 1_000, d)
+        XCTAssertTrue(MissedChimeStore.records(d).isEmpty, "主报时已送达不生成漏报记录，多次审计不重复")
+    }
+
+    func testMainFromDifferentDayDoesNotMatchCurrentOccurrence() {
+        // 同 itemId 但前一天的 main 送达记录不能匹配当前日期的预期时刻。
+        let yesterday = delivered(at: expected - 24 * 3_600_000)
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [yesterday])
+        XCTAssertEqual(outcome.status, .possiblyMissed)
+    }
+
+    func testUnrecognizableLegacyNotificationIsNotMainEvidence() {
+        // 无 kind、identifier 无法识别 main/prelude 的旧通知：即使 itemId 对得上也不算 main 成功证据。
+        let legacy = DeliveredChimeEvidence(identifier: "legacy-1", itemId: 1, kind: nil,
+                                            deliveredAtMillis: expected + 2_000)
+        XCTAssertNil(MissedAuditor.deliveryKind(of: legacy))
+        XCTAssertFalse(MissedAuditor.isMainDeliveryEvidence(legacy, itemId: 1))
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [legacy])
+        XCTAssertEqual(outcome.status, .possiblyMissed)
+    }
+
+    func testLegacyIdentifierPrefixFallbackIdentifiesKind() {
+        // 无 kind 字段的历史通知按稳定 identifier 前缀识别：main 前缀可用，prelude 前缀不算 main。
+        let legacyMain = DeliveredChimeEvidence(identifier: "chime-main-7-w3", itemId: nil, kind: nil,
+                                                deliveredAtMillis: expected + 500)
+        XCTAssertEqual(MissedAuditor.deliveryKind(of: legacyMain), .main)
+        let legacyPrelude = DeliveredChimeEvidence(identifier: "chime-pre-7-w3", itemId: nil, kind: nil,
+                                                   deliveredAtMillis: expected - 30_000)
+        XCTAssertEqual(MissedAuditor.deliveryKind(of: legacyPrelude), .prelude)
+        let outcome = MissedAuditor.audit(entry: entry(itemId: 7), nowMillis: now, delivered: [legacyPrelude])
+        XCTAssertEqual(outcome.status, .possiblyMissed, "prelude 前缀的旧通知不得冒充 main")
+        let hit = MissedAuditor.audit(entry: entry(itemId: 7), nowMillis: now, delivered: [legacyMain])
+        XCTAssertEqual(hit.status, .delivered)
+    }
+
+    func testKindFieldWinsOverContradictoryIdentifier() {
+        // kind 与 identifier 前缀矛盾时以字段为准：显式 prelude 即使带 main 前缀也不算 main。
+        let contradictory = DeliveredChimeEvidence(identifier: "chime-main-1-daily", itemId: 1,
+                                                   kind: "prelude", deliveredAtMillis: expected + 1_000)
+        XCTAssertEqual(MissedAuditor.deliveryKind(of: contradictory), .prelude)
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [contradictory])
+        XCTAssertEqual(outcome.status, .possiblyMissed)
+        // 反之：显式 test 类型同样不算 main。
+        let testNote = DeliveredChimeEvidence(identifier: "chime-test", itemId: nil, kind: "test",
+                                              deliveredAtMillis: expected + 1_000)
+        XCTAssertNil(MissedAuditor.deliveryKind(of: testNote))
+    }
+
+    func testDuplicateMainEvidenceCountsOnce() {
+        let (d, name) = makeDefaults()
+        defer { d.removePersistentDomain(forName: name) }
+        let main = delivered(at: expected + 1_000)
+        let outcome = MissedAuditor.audit(entry: entry(), nowMillis: now, delivered: [main, main, main])
+        XCTAssertEqual(outcome.status, .delivered)
+        XCTAssertEqual(outcome.evidence.components(separatedBy: "chime-main-1-daily").count - 1, 1,
+                       "重复出现的同一 main 证据只计一次送达")
+        MissedChimeStore.apply([outcome], nowMillis: now, d)
+        XCTAssertTrue(MissedChimeStore.records(d).isEmpty, "不生成漏报记录，也不重复记录")
     }
 
     func testNoDeliveredRecordIsPossiblyMissedNotConfirmed() {
@@ -92,7 +186,7 @@ final class MissedAuditTests: XCTestCase {
                                           delivered: [delivered(at: expected + 3_600_000)])
         XCTAssertEqual(outcome.status, .unknown)
         XCTAssertFalse(outcome.shouldRecord)
-        XCTAssertTrue(outcome.evidence.contains("之后有送达记录"))
+        XCTAssertTrue(outcome.evidence.contains("之后有主报时送达记录"))
     }
 
     func testQuietPeriodIsSkipped() {

@@ -298,31 +298,56 @@ enum NotificationScheduler {
         }
     }
 
-    /// 系统 pending + delivered 请求当前引用的全部声音文件名（音频生命周期保护用，手册 §6.2）。
-    /// 读取 userInfo 中的 `fp_sound` / `sound`；旧版本无字段请求按标识推导旧文件名兜底。
-    static func referencedSoundFiles() async -> Set<String> {
+    /// 读取 pending / delivered 通知的音频引用快照（手册复审 §3：音频保留集合与漏报审计证据解耦）。
+    /// - pending 引用的文件名：未来仍会播放，**永久保留**；
+    /// - delivered 引用的文件名 + 送达时刻：仅短期保留窗口内保留音频，过期可回收（通知元数据不清除，审计证据不受影响）；
+    /// - 无法从 userInfo / 稳定标识推导出音频引用的请求计入 unresolved（清理时保守跳过删除）。
+    /// 只依据通知内容里的音频引用（userInfo `fp_sound`/`sound`，旧版无字段时按标识推导旧文件名），
+    /// 不靠文件名前缀猜测用途；无法确认引用关系时不删除。
+    static func soundReferenceSnapshot() async -> NotificationSoundSnapshot {
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let delivered = await center.deliveredNotifications()
-        var names = Set<String>()
-        for req in pending + delivered.map(\.request) {
-            let info = req.content.userInfo
-            var found = false
-            if let s = info["fp_sound"] as? String, !s.isEmpty {
-                names.insert(s)
-                found = true
-            }
-            if let s = info["sound"] as? String, !s.isEmpty {
-                names.insert(s)
-                found = true
-            }
-            if !found {
-                // 旧版本需求兼容：主/提前提醒按 itemId 推导旧的 `chime-<id>.wav`，测试通知为旧 `test-chime.wav`。
-                if let itemId = ChimeNotificationPlanner.itemId(from: req.identifier) {
-                    names.insert("chime-\(itemId).wav")
-                } else if req.identifier == testIdentifier {
-                    names.insert(SoundNaming.legacyTestFileName)
+
+        var pendingNames: [String] = []
+        var unresolvedPending = 0
+        for req in pending {
+            let names = soundNames(from: req)
+            if names.isEmpty { unresolvedPending += 1 } else { pendingNames += names }
+        }
+
+        var deliveredRefs: [DeliveredSoundRef] = []
+        var unresolvedDeliveredAt: [Int64] = []
+        for note in delivered {
+            let names = soundNames(from: note.request)
+            let millis = Int64(note.date.timeIntervalSince1970 * 1000)
+            if names.isEmpty {
+                unresolvedDeliveredAt.append(millis)
+            } else {
+                for name in names {
+                    deliveredRefs.append(DeliveredSoundRef(fileName: name, deliveredAtMillis: millis))
                 }
+            }
+        }
+
+        return NotificationSoundSnapshot(pendingNames: pendingNames,
+                                         deliveredRefs: deliveredRefs,
+                                         unresolvedPendingCount: unresolvedPending,
+                                         unresolvedDeliveredAtMillis: unresolvedDeliveredAt)
+    }
+
+    /// 从一条系统请求解析它引用的音频文件名（可能为空 = 无法确认引用）。
+    static func soundNames(from req: UNNotificationRequest) -> [String] {
+        let info = req.content.userInfo
+        var names: [String] = []
+        if let s = info["fp_sound"] as? String, !s.isEmpty { names.append(s) }
+        if let s = info["sound"] as? String, !s.isEmpty, !names.contains(s) { names.append(s) }
+        if names.isEmpty {
+            // 旧版本请求兼容：主/提前提醒按 itemId 推导旧的 `chime-<id>.wav`，测试通知为旧 `test-chime.wav`。
+            if let itemId = ChimeNotificationPlanner.itemId(from: req.identifier) {
+                names.append("chime-\(itemId).wav")
+            } else if req.identifier == testIdentifier {
+                names.append(SoundNaming.legacyTestFileName)
             }
         }
         return names

@@ -253,13 +253,22 @@ final class ScheduleCoordinator: ObservableObject {
         DiagLog.log("全量重排完成（reason=\(reason)）：\(items.count) 条，\(report.summaryText())")
     }
 
-    /// 音频生命周期清理：从系统读取 pending/delivered 实际引用的文件名，
-    /// 并集当前计划与正在试听的预览文件，仅删除其余本应用命名空间文件（手册 §6.2/§6.3/§6.4）。
+    /// 音频生命周期清理（手册 §6.2/§6.3/§6.4 + 复审 §3：与漏报审计证据解耦）：
+    /// - 音频保留集合 = pending 引用的文件（永久） ∪ delivered 送达后短期窗口内的文件 ∪ 当前计划目标 ∪ 正在试听的预览；
+    /// - delivered 通知超过保留窗口后音频可回收，但**不删除任何通知元数据**（漏报审计证据继续完整）；
+    /// - 存在无法解析音频引用的 pending/窗口内 delivered 时保守跳过删除并记录诊断。
     func cleanupUnreferencedSounds() async {
-        var refs = await NotificationScheduler.referencedSoundFiles()
-        refs.formUnion(lastPlanSoundFiles)
-        refs.formUnion(PreviewFileTracker.activeFiles())
-        let report = SpeechRenderer.cleanupSounds(keeping: refs)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let snapshot = await NotificationScheduler.soundReferenceSnapshot()
+        let decision = SoundLifecycle.retentionDecision(snapshot: snapshot,
+                                                        planSoundNames: lastPlanSoundFiles,
+                                                        activePreviewNames: PreviewFileTracker.activeFiles(),
+                                                        nowMillis: now)
+        guard decision.safeToClean else {
+            DiagLog.log("音频清理：存在 \(decision.unresolvedCount) 条无法确认音频引用的通知，保守跳过本次删除")
+            return
+        }
+        let report = SpeechRenderer.cleanupSounds(keeping: decision.keep)
         if !report.missingReferenced.isEmpty || !report.failed.isEmpty {
             DiagLog.log("音频清理诊断：被引用但缺失 \(report.missingReferenced.count) 个，删除失败 \(report.failed.count) 个")
         }

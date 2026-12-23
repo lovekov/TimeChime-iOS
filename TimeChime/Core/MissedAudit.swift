@@ -119,13 +119,16 @@ struct MissedAuditOutcome: Equatable {
 /// 漏报审计器（手册 §5）：
 /// - 不得只凭 `savedNextFire < now` 断言漏报；
 /// - 必须结合系统 `deliveredNotifications()` 的送达证据；
+/// - **只有主报时（main）通知可作为主报时送达证据**：提前提醒（prelude）送达只能证明提前叮咚已送达，
+///   不能冒充 main 已送达（手册复审 §1）；无 `kind` 字段的历史通知按 identifier 前缀识别，
+///   无法可靠区分时不当作 main 成功证据（保守走「可能漏报」）；
 /// - 查不到送达记录不能绝对等同于未播放（可能被用户清除/系统清理）；
 /// - 证据不足时标记为「可能漏报」/「无法确认」，不虚报「确定漏报」。
 enum MissedAuditor {
 
     /// 约定漏报容差（与 ChimeTimeMath 一致，覆盖送达延迟）。
     static let toleranceMillis: Int64 = 120_000
-    /// 系统送达时刻相对预期触发时刻的提前容忍（提前提示音最多提前 120 秒）。
+    /// 系统送达时刻相对预期触发时刻的提前容忍（覆盖通知送达可能略早于整点）。
     static let deliveredMatchEarlyMillis: Int64 = 120_000
     /// 系统送达时刻相对预期触发时刻的延后容忍（5 分钟）。
     static let deliveredMatchLateMillis: Int64 = 300_000
@@ -159,36 +162,55 @@ enum MissedAuditor {
             return outcome(.unknown, "无法读取系统已送达通知记录")
         }
 
-        let candidates = delivered.filter { evidenceForItem($0, itemId: entry.itemId) }
+        // 仅主报时（main）通知可作为主报时送达证据：prelude 只证明提前提醒已送达，
+        // 不得覆盖 main 漏报；无法识别类型的旧通知同样不计入（保守）。
+        let candidates = delivered.filter { isMainDeliveryEvidence($0, itemId: entry.itemId) }
         let windowStart = entry.expectedFireMillis - deliveredMatchEarlyMillis
         let windowEnd = entry.expectedFireMillis + deliveredMatchLateMillis
         if let hit = candidates
             .filter({ $0.deliveredAtMillis >= windowStart && $0.deliveredAtMillis <= windowEnd })
             .min(by: { $0.deliveredAtMillis < $1.deliveredAtMillis }) {
-            return outcome(.delivered, "系统已送达通知 \(hit.identifier) @\(hit.deliveredAtMillis)")
+            return outcome(.delivered, "系统已送达主报时通知 \(hit.identifier) @\(hit.deliveredAtMillis)")
         }
 
         // 4. 有明确「当时未成功安排系统通知」的证据 → 确定错过。
         if let ev = entry.scheduleEvidence, !ev.ok {
             return outcome(.confirmedMissed,
-                           "上次调度未成功安排系统通知（\(ev.failureKind ?? "unknown")），且无送达记录")
+                           "上次调度未成功安排系统通知（\(ev.failureKind ?? "unknown")），且无主报时送达记录")
         }
 
-        // 5. 之后有该计划的送达记录：说明通道可用，本次是否送达无法确认。
+        // 5. 之后有该计划的主报时送达记录：说明通道可用，本次是否送达无法确认。
         if let later = candidates
             .filter({ $0.deliveredAtMillis > windowEnd })
             .min(by: { $0.deliveredAtMillis < $1.deliveredAtMillis }) {
             return outcome(.unknown,
-                           "本次预期时刻附近无送达记录，但之后有送达记录 \(later.identifier) @\(later.deliveredAtMillis)，无法确认是否漏报")
+                           "本次预期时刻附近无主报时送达记录，但之后有主报时送达记录 \(later.identifier) @\(later.deliveredAtMillis)，无法确认是否漏报")
         }
 
-        // 6. 无任何送达记录：可能已投递但被用户清除或系统清理，不虚报确定漏报。
-        return outcome(.possiblyMissed, "系统已送达通知中未找到本次触发记录（可能已被清除或未执行）")
+        // 6. 无任何主报时送达记录：可能已投递但被用户清除或系统清理，不虚报确定漏报。
+        return outcome(.possiblyMissed, "系统已送达通知中未找到本次主报时触发记录（可能已被清除或未执行）")
     }
 
     /// 判断一条已送达通知是否属于该报时计划（优先 itemId，其次从标识解析）。
     static func evidenceForItem(_ evidence: DeliveredChimeEvidence, itemId: Int64) -> Bool {
         if let id = evidence.itemId { return id == itemId }
         return ChimeNotificationPlanner.itemId(from: evidence.identifier) == itemId
+    }
+
+    /// 解析一条已送达证据的请求类型（手册 §1.2）：
+    /// - `kind` 字段存在（main/prelude/test 等）时以字段为准；
+    /// - 历史通知无 `kind` 字段时按稳定 identifier 前缀识别（`chime-main-` / `chime-pre-`）；
+    /// - 其余无法识别 → nil（调用方不得当作 main 证据）。
+    static func deliveryKind(of evidence: DeliveredChimeEvidence) -> ChimeRequestKind? {
+        if let kind = evidence.kind {
+            return ChimeRequestKind(rawValue: kind)
+        }
+        return ChimeNotificationPlanner.requestKind(fromIdentifier: evidence.identifier)
+    }
+
+    /// 是否可作为该计划的「主报时已送达」证据：归属匹配 + 类型必须为 main。
+    static func isMainDeliveryEvidence(_ evidence: DeliveredChimeEvidence, itemId: Int64) -> Bool {
+        guard evidenceForItem(evidence, itemId: itemId) else { return false }
+        return deliveryKind(of: evidence) == .main
     }
 }
