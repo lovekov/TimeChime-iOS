@@ -23,10 +23,19 @@ final class MissedAuditTests: XCTestCase {
         DeliveredChimeEvidence(identifier: id, itemId: itemId, kind: "main", deliveredAtMillis: millis)
     }
 
+    private func mainEv(ok: Bool, kind: String? = nil, atMillis: Int64? = nil,
+                        itemId: Int64 = 1, recorded: Int64? = nil) -> ScheduleEvidence {
+        ScheduleEvidence.mainInstance(itemId: itemId,
+                                      scheduledAtMillis: atMillis ?? expected,
+                                      succeeded: ok,
+                                      failureKind: ok ? nil : kind,
+                                      recordedAtMillis: recorded ?? now)
+    }
+
     // MARK: - 三态判定
 
     func testDeliveredNearExpectedIsNotMissed() {
-        let outcome = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: now)),
+        let outcome = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: true)),
                                           nowMillis: now,
                                           delivered: [delivered(at: expected + 3_000)])
         XCTAssertEqual(outcome.status, .delivered)
@@ -59,8 +68,7 @@ final class MissedAuditTests: XCTestCase {
         // prelude 送达但 main 未送达，且调度证据显示 main 失败 → 确定漏报仍成立。
         let prelude = DeliveredChimeEvidence(identifier: "chime-pre-1-daily", itemId: 1,
                                              kind: "prelude", deliveredAtMillis: expected - 30_000)
-        let fail = ScheduleEvidence(ok: false, failureKind: ScheduleFailureKind.capacityLimit.rawValue,
-                                    recordedAtMillis: expected - 60_000)
+        let fail = mainEv(ok: false, kind: ScheduleFailureKind.capacityLimit.rawValue, recorded: expected - 60_000)
         let outcome = MissedAuditor.audit(entry: entry(evidence: fail), nowMillis: now, delivered: [prelude])
         XCTAssertEqual(outcome.status, .confirmedMissed)
         XCTAssertTrue(outcome.shouldRecord)
@@ -136,7 +144,7 @@ final class MissedAuditTests: XCTestCase {
     }
 
     func testNoDeliveredRecordIsPossiblyMissedNotConfirmed() {
-        let outcome = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: now)),
+        let outcome = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: true)),
                                           nowMillis: now,
                                           delivered: [])
         XCTAssertEqual(outcome.status, .possiblyMissed, "没有送达记录只能标记可能漏报，不能虚报确定漏报")
@@ -146,7 +154,7 @@ final class MissedAuditTests: XCTestCase {
 
     func testUserClearedDeliveredNotificationsDoesNotCreateConfirmedMiss() {
         // 用户把通知清掉了：delivered 为空，只能「可能漏报」。
-        let outcome = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: now)),
+        let outcome = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: true)),
                                           nowMillis: now,
                                           delivered: [])
         XCTAssertEqual(outcome.status, .possiblyMissed)
@@ -154,8 +162,7 @@ final class MissedAuditTests: XCTestCase {
     }
 
     func testExplicitScheduleFailureIsConfirmedMissed() {
-        let fail = ScheduleEvidence(ok: false, failureKind: ScheduleFailureKind.capacityLimit.rawValue,
-                                    recordedAtMillis: expected - 60_000)
+        let fail = mainEv(ok: false, kind: ScheduleFailureKind.capacityLimit.rawValue, recorded: expected - 60_000)
         let outcome = MissedAuditor.audit(entry: entry(evidence: fail), nowMillis: now, delivered: [])
         XCTAssertEqual(outcome.status, .confirmedMissed, "有明确未成功安排证据才可判定确定漏报")
         XCTAssertTrue(outcome.evidence.contains("未成功安排"))
@@ -164,14 +171,14 @@ final class MissedAuditTests: XCTestCase {
 
     func testDeliveredEvidenceOverridesScheduleFailure() {
         // 即使上次记录有失败，但系统确实送达了 → 不是漏报。
-        let fail = ScheduleEvidence(ok: false, failureKind: "soundFileMissing", recordedAtMillis: now)
+        let fail = mainEv(ok: false, kind: "soundFileMissing")
         let outcome = MissedAuditor.audit(entry: entry(evidence: fail), nowMillis: now,
                                           delivered: [delivered(at: expected + 1_000)])
         XCTAssertEqual(outcome.status, .delivered)
     }
 
     func testDeliveredQueryUnavailableIsUnknown() {
-        let outcome = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: now)),
+        let outcome = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: true)),
                                           nowMillis: now,
                                           delivered: [],
                                           deliveredAvailable: false)
@@ -181,7 +188,7 @@ final class MissedAuditTests: XCTestCase {
 
     func testLaterDeliveredOccurrenceIsUnknown() {
         // 预期时刻附近无记录，但之后有同计划的送达记录（说明通道正常，本次无法确认）。
-        let outcome = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: now)),
+        let outcome = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: true)),
                                           nowMillis: now,
                                           delivered: [delivered(at: expected + 3_600_000)])
         XCTAssertEqual(outcome.status, .unknown)
@@ -261,10 +268,10 @@ final class MissedAuditTests: XCTestCase {
     func testPossiblyUpgradesToConfirmedWithoutDuplication() {
         let (d, name) = makeDefaults()
         defer { d.removePersistentDomain(forName: name) }
-        let possible = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: now)),
+        let possible = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: true)),
                                            nowMillis: now, delivered: [])
         MissedChimeStore.apply([possible], nowMillis: now, d)
-        let confirmed = MissedAuditor.audit(entry: entry(evidence: ScheduleEvidence(ok: false, failureKind: "notAuthorized", recordedAtMillis: now)),
+        let confirmed = MissedAuditor.audit(entry: entry(evidence: mainEv(ok: false, kind: "notAuthorized")),
                                             nowMillis: now + 1_000, delivered: [])
         MissedChimeStore.apply([confirmed], nowMillis: now + 1_000, d)
         let records = MissedChimeStore.records(d)
@@ -332,19 +339,22 @@ final class MissedAuditTests: XCTestCase {
     func testScheduleEvidenceStoreRoundTripAndPrune() {
         let (d, name) = makeDefaults()
         defer { d.removePersistentDomain(forName: name) }
-        let ev = ScheduleEvidence(ok: false, failureKind: "capacityLimit", recordedAtMillis: 123)
-        ScheduleEvidenceStore.set(itemId: 1, evidence: ev, d)
-        ScheduleEvidenceStore.set(itemId: 2, evidence: ScheduleEvidence(ok: true, failureKind: nil, recordedAtMillis: 456), d)
-        let loaded = ScheduleEvidenceStore.load(d)
-        XCTAssertEqual(loaded[1], ev)
-        XCTAssertEqual(loaded[2]?.ok, true)
+        let ev1 = ScheduleEvidence.mainInstance(itemId: 1, scheduledAtMillis: expected,
+                                                timeZoneIdentifier: "Asia/Shanghai",
+                                                succeeded: false, failureKind: "capacityLimit",
+                                                recordedAtMillis: 123)
+        let ev2 = ScheduleEvidence.mainInstance(itemId: 2, scheduledAtMillis: expected + 60_000,
+                                                succeeded: true, failureKind: nil,
+                                                recordedAtMillis: 456)
+        ScheduleEvidenceStore.replaceAll(with: [ev1, ev2], d)
+        XCTAssertEqual(ScheduleEvidenceStore.load(d), [ev1, ev2])
         ScheduleEvidenceStore.pruneKeeping(validItemIds: [2], d)
-        XCTAssertNil(ScheduleEvidenceStore.load(d)[1])
-        XCTAssertNotNil(ScheduleEvidenceStore.load(d)[2])
+        XCTAssertEqual(ScheduleEvidenceStore.load(d), [ev2])
         ScheduleEvidenceStore.remove(itemId: 2, d)
         XCTAssertTrue(ScheduleEvidenceStore.load(d).isEmpty)
-        ScheduleEvidenceStore.set(itemId: 3, evidence: ev, d)
+        ScheduleEvidenceStore.replaceAll(with: [ev1], d)
         ScheduleEvidenceStore.clear(d)
         XCTAssertTrue(ScheduleEvidenceStore.load(d).isEmpty)
+        XCTAssertTrue(ScheduleEvidenceStore.loadLegacy(d).isEmpty)
     }
 }

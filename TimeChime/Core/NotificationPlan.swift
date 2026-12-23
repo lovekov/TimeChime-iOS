@@ -1,7 +1,7 @@
 import Foundation
 
-/// 一条报时计划派生出的通知请求类型。
-enum ChimeRequestKind: String, Equatable {
+/// 一条报时计划派生出的通知请求类型（Codable：参与调度证据实例键的持久化）。
+enum ChimeRequestKind: String, Equatable, Codable {
     case main
     case prelude
 }

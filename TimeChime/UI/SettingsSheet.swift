@@ -1,10 +1,12 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// 设置面板（对应 Android `SettingsSheet`，分组与文案保持一致口径）。
 struct SettingsSheet: View {
     @EnvironmentObject private var coordinator: ScheduleCoordinator
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var speechRate: Int = ChimeSettings.speechRateTwentieths()
     @State private var emphasisPause: Int = ChimeSettings.emphasisPauseMs()
@@ -37,6 +39,10 @@ struct SettingsSheet: View {
                 speechSection
                 dingSection
                 channelSection
+                if VolumeGuidance.shouldShowGuidance(
+                    osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion) {
+                    volumeGuidanceSection
+                }
                 loudnessSection
                 quietSection
                 timezoneSection
@@ -131,6 +137,34 @@ struct SettingsSheet: View {
             Text("报时通道")
         } footer: {
             Text("普通通知报时通过本地通知播放声音，受通知权限、静音和专注设置影响。闹钟级报时使用系统 AlarmKit（需 iOS 26+），显示系统闹钟界面、可能突破静音或专注设置，频繁报时打扰程度更高，需自行确认后选择。闹钟级能力尚待真机验证，当前选择后仍按普通通知执行，并在日志与提示中如实说明。")
+        }
+    }
+
+    // MARK: - iOS 27 音量说明（最新复审手册 §6.3：仅说明与系统设置入口，无 App 内假滑块）
+
+    private var volumeGuidanceSection: some View {
+        Section {
+            Text(VolumeGuidance.guidanceTitle)
+                .font(.subheadline.weight(.medium))
+            Text(VolumeGuidance.notificationsPathNote)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text(VolumeGuidance.alarmKitPathNote)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text(VolumeGuidance.shortcutsNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                Button(VolumeGuidance.settingsEntryTitle) {
+                    openURL(url)
+                }
+            }
+            Text(VolumeGuidance.settingsEntryNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text(VolumeGuidance.sectionTitle)
         }
     }
 

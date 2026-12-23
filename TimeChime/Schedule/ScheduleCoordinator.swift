@@ -80,7 +80,8 @@ final class ScheduleCoordinator: ObservableObject {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let zone = ChimeSettings.zone()
         let delivered = await NotificationScheduler.deliveredEvidence()
-        let evidenceMap = ScheduleEvidenceStore.load()
+        let evidenceEntries = ScheduleEvidenceStore.load()
+        let legacyEvidence = ScheduleEvidenceStore.loadLegacy()
         let quietEnabled = ChimeSettings.isQuietEnabled()
         let quietStart = ChimeSettings.quietStart()
         let quietEnd = ChimeSettings.quietEnd()
@@ -93,11 +94,17 @@ final class ScheduleCoordinator: ObservableObject {
                 let minuteOfDay = ChimeTimeMath.minuteOfDay(nowMillis: saved, zone: zone)
                 inQuiet = ChimeTimeMath.isInQuietPeriod(minuteOfDay, quietStartMinute: quietStart, quietEndMinute: quietEnd)
             }
+            // 只取与该次主报时触发实例（itemId + main + expectedFireMillis）匹配的实例级证据；
+            // 旧版 item 级记录仅在没有实例证据时作保守参考（不会用于判定确定漏报）。
+            let mainEvidence = MissedAuditor.mainEvidence(forItem: item.id,
+                                                          scheduledAtMillis: saved,
+                                                          in: evidenceEntries)
             entries.append(MissedAuditEntry(itemId: item.id,
                                             summary: "\(item.displayTime)（\(item.daysDisplayText())）",
                                             expectedFireMillis: saved,
-                                            scheduleEvidence: evidenceMap[item.id],
-                                            inQuietPeriod: inQuiet))
+                                            scheduleEvidence: mainEvidence,
+                                            inQuietPeriod: inQuiet,
+                                            legacyScheduleEvidence: mainEvidence == nil ? legacyEvidence[item.id] : nil))
         }
         let outcomes = entries.map {
             MissedAuditor.audit(entry: $0, nowMillis: now, delivered: delivered, deliveredAvailable: true)
@@ -167,6 +174,8 @@ final class ScheduleCoordinator: ObservableObject {
         var keepSounds = Set<String>()
         var soundNames: [Int64: String] = [:]
         var failures: [ScheduleFailure] = []
+        /// 本次为各条目写入的「下次触发时刻」（供调度证据定位主报时实例）。
+        var nextFireByItem: [Int64: Int64] = [:]
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let zone = ChimeSettings.zone()
         let fixedZone = ChimeSettings.fixedZone()
@@ -178,6 +187,7 @@ final class ScheduleCoordinator: ObservableObject {
                                                        nowMillis: now, zone: zone,
                                                        daysMask: item.daysOfWeek)
             ChimeSettings.setNextFire(next, for: item.id)
+            nextFireByItem[item.id] = next
 
             var settings = RenderSettings.current(zoneName: zoneName)
             settings.customText = item.label
@@ -223,25 +233,18 @@ final class ScheduleCoordinator: ObservableObject {
         lastScheduleReport = report
         failedItemIds = report.failedItemIds
 
-        // 记录本次调度的证据（供下次漏报审计区分「确定错过」与「可能漏报」）。
+        // 记录本次调度的实例级证据（供下次漏报审计区分「确定错过」与「可能漏报」）：
+        // 精确到 itemId + kind（main/prelude）+ 该实例触发时刻——prelude 失败不污染 main，
+        // 某星期失败不扩散到其他日期（最新复审手册 §2/§3）。
         let evidenceAt = Int64(Date().timeIntervalSince1970 * 1000)
-        var firstFailureByItem: [Int64: ScheduleFailureKind] = [:]
-        for f in report.failures {
-            if let id = f.itemId, firstFailureByItem[id] == nil { firstFailureByItem[id] = f.kind }
-        }
-        for item in items {
-            if let kind = firstFailureByItem[item.id] {
-                ScheduleEvidenceStore.set(itemId: item.id,
-                                          evidence: ScheduleEvidence(ok: false,
-                                                                     failureKind: kind.rawValue,
-                                                                     recordedAtMillis: evidenceAt))
-            } else {
-                ScheduleEvidenceStore.set(itemId: item.id,
-                                          evidence: ScheduleEvidence(ok: true,
-                                                                     failureKind: nil,
-                                                                     recordedAtMillis: evidenceAt))
-            }
-        }
+        let evidenceEntries = ScheduleEvidenceBuilder.build(desired: desired,
+                                                            failures: report.failures,
+                                                            itemNextFireMillis: nextFireByItem,
+                                                            fixedZoneId: fixedZone?.identifier,
+                                                            deviceZone: zone,
+                                                            nowMillis: now,
+                                                            recordedAtMillis: evidenceAt)
+        ScheduleEvidenceStore.replaceAll(with: evidenceEntries)
 
         // 声音生命周期：仅在删除未被任何 pending/delivered/当前计划/正在试听预览引用的文件。
         lastPlanSoundFiles = keepSounds
