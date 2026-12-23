@@ -113,8 +113,13 @@ final class UNNotificationBackend: PendingNotificationBackend {
 /// 本地通知调度器（对应 Android `ChimeScheduler`，底层从 AlarmManager 换成 UNUserNotificationCenter）。
 ///
 /// 调度模型（P0 对账版）：
-/// - 每条报时项按「启用日」生成**每周重复**的日历触发器（每星期几一个请求）；
-/// - 标识命名空间稳定：主报时 `chime-main-<itemId>-w<androidDay>`、提前提醒 `chime-pre-<itemId>-w<androidDay>`；
+/// - 每天启用的计划优先使用**单个「每日重复」**请求（`DateComponents` 不带 weekday，标识 `-daily`，
+///   1 个请求代替 7 个按星期请求，语义与按星期拆分完全一致）；仅部分星期启用时，按启用的
+///   星期几生成对应的**每周重复**请求（每星期几一条）；系统实际保留情况仍需通过
+///   pending notification 查询和对账确认；
+/// - 标识命名空间稳定：按星期请求为主报时 `chime-main-<itemId>-w<androidDay>`、
+///   提前提醒 `chime-pre-<itemId>-w<androidDay>`；每日重复请求为
+///   `chime-main-<itemId>-daily` / `chime-pre-<itemId>-daily`；
 /// - 每次重排采用「计算目标计划 → 与系统 pending 差集 → 删除 stale/changed → 新增 missing/changed → 校验实际 pending」；
 /// - 静默时段内的报时时刻不进入目标计划（因此旧通知会在对账中作为 stale 被清除）；
 /// - 固定时区模式在 `DateComponents` 中显式传入 Gregorian Calendar + TimeZone；跟随系统模式留空，

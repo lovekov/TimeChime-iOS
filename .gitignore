@@ -1,0 +1,37 @@
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+# 注意：Package.resolved（若生成）必须提交，不受上述规则影响
+
+# Xcode build products and user data
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+build/
+build27/
+*.xcresult
+
+# Archives and distributable artifacts
+# 说明：任务书模板为 `*.xcarchive/`、`*.ipa/`（仅匹配目录）；此处去掉尾斜杠以
+# 同时匹配目录与文件，避免未签名 IPA 等分发产物被误提交
+*.xcarchive
+*.ipa
+
+# Signing materials and provisioning profiles
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+*.key
+*.pem
+
+# Local secrets/configuration
+.env
+.env.*
+!.env.example
+
+# macOS noise
+.DS_Store

@@ -42,6 +42,14 @@ jobs:
           xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
           xcrun simctl list devices available | head -20
 
+      - name: Verify expected toolchain (Xcode 16.x) & list schemes
+        run: |
+          xcodebuild -version
+          xcodebuild -version | grep -q "^Xcode 16\." || { echo "❌ 期望旧工具链 Xcode 16.x，实际见上（Runner 镜像变更须显式失败，不得静默）"; exit 1; }
+          echo "## Schemes" >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -list -project TimeChime.xcodeproj 2>&1 | tee scheme-list.log
+          grep -q "TimeChime" scheme-list.log || { echo "❌ 未找到 TimeChime scheme"; exit 1; }
+
       - name: Pick an available iPhone simulator
         id: sim
         run: |
@@ -215,6 +223,13 @@ jobs:
             echo "Runtimes:"; xcrun simctl list runtimes || true
             echo "Devices:"; xcrun simctl list devices available | head -30
           } 2>&1 | tee toolchain.log
+
+      - name: Verify expected toolchain (Xcode 27.x) & list schemes
+        run: |
+          xcodebuild -version
+          xcodebuild -version | grep -q "^Xcode 27\." || { echo "❌ 期望新工具链 Xcode 27.x，实际见上（Runner 镜像变更须显式失败，不得静默）"; exit 1; }
+          xcodebuild -list -project TimeChime.xcodeproj 2>&1 | tee -a toolchain.log
+          grep -q "TimeChime" toolchain.log || { echo "❌ 未找到 TimeChime scheme"; exit 1; }
 
       - name: Check Swift Package dependency resolution
         run: |
@@ -423,7 +438,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          swift test 2>&1 | tee swift-test.log | tail -40
+          swift test --jobs 1 2>&1 | tee swift-test.log | tail -40
 
       - name: Upload Swift Package test log
         if: always()

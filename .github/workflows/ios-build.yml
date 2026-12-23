@@ -46,6 +46,11 @@ jobs:
             echo "SDKs:"; xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
           } 2>&1 | tee toolchain.log
 
+      - name: Verify expected toolchain (Xcode 16.x)
+        run: |
+          xcodebuild -version
+          xcodebuild -version | grep -q "^Xcode 16\." || { echo "❌ 期望旧工具链 Xcode 16.x，实际见上（Runner 镜像变更须显式失败，不得静默）"; exit 1; }
+
       - name: Archive (unsigned, Release)
         run: |
           set -o pipefail
@@ -143,6 +148,11 @@ jobs:
             echo "Xcode:"; xcodebuild -version
             echo "SDKs:"; xcodebuild -showsdks | grep -E "iphoneos|iphonesimulator" || true
           } 2>&1 | tee toolchain.log
+
+      - name: Verify expected toolchain (Xcode 27.x)
+        run: |
+          xcodebuild -version
+          xcodebuild -version | grep -q "^Xcode 27\." || { echo "❌ 期望新工具链 Xcode 27.x，实际见上（Runner 镜像变更须显式失败，不得静默）"; exit 1; }
 
       - name: Archive (unsigned, Release)
         run: |
